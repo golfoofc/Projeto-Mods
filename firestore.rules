@@ -1,0 +1,682 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Safety net: bloqueia qualquer caminho não declarado explicitamente
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'dacielchernhakjesus@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLookupId(id) {
+      return id is string && id.size() <= 90 && id.matches('^(email|name|nick)_[a-f0-9]{64}$');
+    }
+
+    function isValidBanDocId(id) {
+      return id is string && id.size() <= 90 && id.matches('^(acct|email|net|dev|fp)_[a-f0-9]{64}$');
+    }
+
+    function isValidTimestampOrLegacyIso(val) {
+      return val is timestamp || (val is string && val.size() >= 1 && val.size() <= 40);
+    }
+
+    function isNotCurrentlySuspended(data) {
+      return (!('permanentBan' in data) || data.permanentBan == false)
+        && (!('suspendedUntil' in data) || (data.suspendedUntil is timestamp && data.suspendedUntil <= request.time));
+    }
+
+    function isValidOnboardingFields(data) {
+      return (data.onboardingCompleted == false)
+        || (
+          data.onboardingCompleted == true
+          && data.acceptedTerms == true
+          && data.acceptedPrivacy == true
+          && data.readyToUse == 'SIM!!!'
+          && 'fullName' in data && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+          && 'age' in data && data.age is int && data.age >= 5 && data.age <= 120
+          && 'nickname' in data && data.nickname is string && data.nickname.size() >= 2 && data.nickname.size() <= 60
+          && 'appGoal' in data && data.appGoal is string && data.appGoal.size() >= 2 && data.appGoal.size() <= 300
+          && 'discoverySource' in data && data.discoverySource is string && data.discoverySource.size() >= 2 && data.discoverySource.size() <= 100
+          && 'termsAcceptedAt' in data && data.termsAcceptedAt is string && data.termsAcceptedAt.size() >= 1 && data.termsAcceptedAt.size() <= 40
+        );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'fullName',
+          'age',
+          'nickname',
+          'appGoal',
+          'discoverySource',
+          'acceptedTerms',
+          'acceptedPrivacy',
+          'termsAcceptedAt',
+          'readyToUse',
+          'onboardingCompleted',
+          'createdAt',
+          'lastLoginAt',
+          'lastActivityAt',
+          'currentSection',
+          'lastDeviceId',
+          'lastDeviceFingerprint',
+          'lastDeviceLabel',
+          'lastNetworkId',
+          'lastNetworkLabel',
+          'suspendedUntil',
+          'suspensionReason',
+          'suspendedAt',
+          'permanentBan',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidTimestampOrLegacyIso(data.createdAt)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 150))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 100))
+        && (!('age' in data) || (data.age is int && data.age >= 5 && data.age <= 120))
+        && (!('nickname' in data) || (data.nickname is string && data.nickname.size() <= 60))
+        && (!('appGoal' in data) || (data.appGoal is string && data.appGoal.size() <= 300))
+        && (!('discoverySource' in data) || (data.discoverySource is string && data.discoverySource.size() <= 100))
+        && (!('acceptedTerms' in data) || data.acceptedTerms is bool)
+        && (!('acceptedPrivacy' in data) || data.acceptedPrivacy is bool)
+        && (!('termsAcceptedAt' in data) || (data.termsAcceptedAt is string && data.termsAcceptedAt.size() <= 40))
+        && (!('readyToUse' in data) || (data.readyToUse is string && data.readyToUse == 'SIM!!!'))
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && (!('lastLoginAt' in data) || isValidTimestampOrLegacyIso(data.lastLoginAt))
+        && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
+        && (!('currentSection' in data) || (data.currentSection is string && data.currentSection.size() <= 40))
+        && (!('lastDeviceId' in data) || (data.lastDeviceId is string && data.lastDeviceId.size() <= 128))
+        && (!('lastDeviceFingerprint' in data) || (data.lastDeviceFingerprint is string && data.lastDeviceFingerprint.size() <= 128))
+        && (!('lastDeviceLabel' in data) || (data.lastDeviceLabel is string && data.lastDeviceLabel.size() <= 120))
+        && (!('lastNetworkId' in data) || (data.lastNetworkId is string && data.lastNetworkId.size() <= 128))
+        && (!('lastNetworkLabel' in data) || (data.lastNetworkLabel is string && data.lastNetworkLabel.size() <= 80))
+        && (!('suspendedUntil' in data) || data.suspendedUntil is timestamp)
+        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 300))
+        && (!('suspendedAt' in data) || data.suspendedAt is timestamp)
+        && (!('permanentBan' in data) || data.permanentBan is bool)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && (!('onboardingCompleted' in data) || isValidOnboardingFields(data));
+    }
+
+    function isValidDirectoryLookup(data) {
+      return data.keys().hasAll(['uid', 'displayLabel', 'kind', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayLabel', 'photoURL', 'kind', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayLabel is string && data.displayLabel.size() >= 1 && data.displayLabel.size() <= 100
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.kind is string && (data.kind == 'email' || data.kind == 'name' || data.kind == 'nick')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipantPair(listVal, uidA, uidB) {
+      return listVal is list
+        && listVal.size() == 2
+        && listVal[0] is string && listVal[1] is string
+        && ((listVal[0] == uidA && listVal[1] == uidB) || (listVal[0] == uidB && listVal[1] == uidA));
+    }
+
+    function isValidCollaboration(data, collabId) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromName', 'toUid', 'toName',
+          'participantUids', 'mode', 'projectId', 'projectName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromName', 'fromPhotoURL',
+          'toUid', 'toName', 'toPhotoURL', 'participantUids',
+          'mode', 'projectId', 'projectName', 'targetVersion',
+          'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id == collabId
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 100
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 100
+        && (!('fromPhotoURL' in data) || (data.fromPhotoURL is string && data.fromPhotoURL.size() <= 500))
+        && (!('toPhotoURL' in data) || (data.toPhotoURL is string && data.toPhotoURL.size() <= 500))
+        && isValidParticipantPair(data.participantUids, data.fromUid, data.toUid)
+        && data.mode is string && (data.mode == 'new' || data.mode == 'continue')
+        && isValidId(data.projectId)
+        && data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 120
+        && (!('targetVersion' in data) || (data.targetVersion is string && data.targetVersion.size() <= 24))
+        && (!('message' in data) || (data.message is string && data.message.size() <= 300))
+        && data.status is string && (data.status == 'pending' || data.status == 'accepted' || data.status == 'rejected')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function getCollabParent(collabId) {
+      return get(/databases/$(database)/documents/collaborations/$(collabId));
+    }
+
+    function isAcceptedCollabMember(collabId) {
+      return exists(/databases/$(database)/documents/collaborations/$(collabId))
+        && getCollabParent(collabId).data.status == 'accepted'
+        && request.auth.uid in getCollabParent(collabId).data.participantUids;
+    }
+
+    function isValidCollabMessage(data, collabId, messageId) {
+      return data.keys().hasAll(['id', 'collabId', 'senderUid', 'senderName', 'participantUids', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'collabId', 'senderUid', 'senderName', 'senderPhotoURL', 'participantUids', 'text', 'createdAt'])
+        && data.id == messageId
+        && data.collabId == collabId
+        && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && (!('senderPhotoURL' in data) || (data.senderPhotoURL is string && data.senderPhotoURL.size() <= 500))
+        && data.participantUids is list && data.participantUids.size() == 2 && data.participantUids[0] is string && data.participantUids[1] is string
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedProjectState(data, collabId) {
+      return data.keys().hasAll([
+          'collabId', 'participantUids', 'projectId', 'projectName',
+          'namespace', 'targetMinecraftVersion', 'lastUpdatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'collabId', 'participantUids', 'projectId', 'projectName',
+          'namespace', 'description', 'targetMinecraftVersion',
+          'lastUpdatedByUid', 'lastUpdatedByName', 'fileCount', 'updatedAt'
+        ])
+        && data.collabId == collabId
+        && data.participantUids is list && data.participantUids.size() == 2 && data.participantUids[0] is string && data.participantUids[1] is string
+        && isValidId(data.projectId)
+        && data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 120
+        && data.namespace is string && data.namespace.size() >= 1 && data.namespace.size() <= 64
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.targetMinecraftVersion is string && data.targetMinecraftVersion.size() >= 1 && data.targetMinecraftVersion.size() <= 24
+        && data.lastUpdatedByUid == request.auth.uid
+        && (!('lastUpdatedByName' in data) || (data.lastUpdatedByName is string && data.lastUpdatedByName.size() <= 100))
+        && (!('fileCount' in data) || (data.fileCount is int && data.fileCount >= 0 && data.fileCount <= 500))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedProjectFile(data, collabId, fileDocId) {
+      return data.keys().hasAll([
+          'id', 'collabId', 'participantUids', 'path', 'kind', 'mimeType', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'collabId', 'participantUids', 'path', 'kind',
+          'content', 'binaryBase64', 'mimeType', 'updatedByUid', 'updatedAt'
+        ])
+        && data.id == fileDocId
+        && data.collabId == collabId
+        && data.participantUids is list && data.participantUids.size() == 2 && data.participantUids[0] is string && data.participantUids[1] is string
+        && data.path is string && data.path.size() >= 1 && data.path.size() <= 240
+        && data.kind is string && (data.kind == 'text' || data.kind == 'binary')
+        && (!('content' in data) || (data.content is string && data.content.size() <= 250000))
+        && (!('binaryBase64' in data) || (data.binaryBase64 is string && data.binaryBase64.size() <= 250000))
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReformaState(data) {
+      return data.keys().hasAll(['id', 'active', 'revisionNumber', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'active',
+          'title',
+          'reason',
+          'plannedChangesSummary',
+          'lastReleasedChangelog',
+          'revisionNumber',
+          'scheduledReformaId',
+          'activatedByUid',
+          'activatedByEmail',
+          'activatedAt',
+          'deactivatedAt',
+          'estimatedEndAt',
+          'updatedAt'
+        ])
+        && data.id == 'reforma'
+        && data.active is bool
+        && (!('title' in data) || (data.title is string && data.title.size() <= 120))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && (!('plannedChangesSummary' in data) || (data.plannedChangesSummary is string && data.plannedChangesSummary.size() <= 2000))
+        && (!('lastReleasedChangelog' in data) || (data.lastReleasedChangelog is string && data.lastReleasedChangelog.size() <= 2000))
+        && data.revisionNumber is int && data.revisionNumber >= 0 && data.revisionNumber <= 1000000
+        && (!('scheduledReformaId' in data) || (data.scheduledReformaId is string && data.scheduledReformaId.size() <= 128))
+        && (!('activatedByUid' in data) || isValidId(data.activatedByUid))
+        && (!('activatedByEmail' in data) || (data.activatedByEmail is string && data.activatedByEmail.size() <= 150))
+        && (!('activatedAt' in data) || data.activatedAt is timestamp)
+        && (!('deactivatedAt' in data) || data.deactivatedAt is timestamp)
+        && (!('estimatedEndAt' in data) || (data.estimatedEndAt is string && data.estimatedEndAt.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScheduledReforma(data, reformaId) {
+      return data.keys().hasAll([
+          'id', 'title', 'reason', 'scheduledFor', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'reason',
+          'plannedChangesSummary',
+          'scheduledFor',
+          'estimatedDurationMinutes',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == reformaId
+        && isValidId(reformaId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && (!('plannedChangesSummary' in data) || (data.plannedChangesSummary is string && data.plannedChangesSummary.size() <= 2000))
+        && data.scheduledFor is string && data.scheduledFor.size() >= 1 && data.scheduledFor.size() <= 40
+        && (!('estimatedDurationMinutes' in data) || (data.estimatedDurationMinutes is int && data.estimatedDurationMinutes >= 1 && data.estimatedDurationMinutes <= 10080))
+        && data.status is string && (data.status == 'scheduled' || data.status == 'active' || data.status == 'completed' || data.status == 'cancelled')
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && (!('email' in data) || (data.email is string && data.email.size() <= 150))
+        && data.role is string && data.role == 'developer_admin'
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAccessBan(data, banId) {
+      return data.keys().hasAll(['id', 'scope', 'permanent', 'reason', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'scope', 'permanent', 'reason', 'expiresAt',
+          'targetUid', 'deviceLabel', 'networkLabel',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id == banId
+        && isValidBanDocId(banId)
+        && data.scope is string && (data.scope == 'account' || data.scope == 'network' || data.scope == 'device')
+        && data.permanent is bool
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
+        && (!('expiresAt' in data) || data.expiresAt is timestamp)
+        && (data.permanent == true || ('expiresAt' in data && data.expiresAt is timestamp))
+        && (!('targetUid' in data) || isValidId(data.targetUid))
+        && (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 120))
+        && (!('networkLabel' in data) || (data.networkLabel is string && data.networkLabel.size() <= 80))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Coleção privada de usuários com isolamento estrito de PII por UID e acesso administrativo apenas para o desenvolvedor
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && !('suspendedUntil' in incoming())
+        && !('suspensionReason' in incoming())
+        && !('suspendedAt' in incoming())
+        && !('permanentBan' in incoming());
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Ação Admin: Desenvolvedor pode suspender, banir ou liberar conta pela Área Golfo
+          (
+            isAdmin()
+            && incoming().uid == existing().uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'suspendedUntil', 'suspensionReason', 'suspendedAt', 'permanentBan', 'updatedAt'
+            ])
+          )
+          ||
+          // Ação 1: Sincronizar último login / dados Google e contexto de rede/dispositivo (bloqueado se conta suspensa/banida)
+          (
+            isOwner(userId)
+            && isNotCurrentlySuspended(existing())
+            && incoming().uid == request.auth.uid
+            && !('suspendedUntil' in incoming())
+            && !('suspensionReason' in incoming())
+            && !('suspendedAt' in incoming())
+            && !('permanentBan' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'photoURL', 'lastLoginAt', 'lastActivityAt', 'currentSection',
+              'lastDeviceId', 'lastDeviceFingerprint', 'lastDeviceLabel', 'lastNetworkId', 'lastNetworkLabel',
+              'suspendedUntil', 'suspensionReason', 'suspendedAt', 'permanentBan', 'updatedAt'
+            ])
+          )
+          ||
+          // Ação 2: Concluir onboarding obrigatório (exige Termos, Política e "SIM!!!")
+          (
+            isOwner(userId)
+            && isNotCurrentlySuspended(existing())
+            && incoming().uid == request.auth.uid
+            && incoming().onboardingCompleted == true
+            && incoming().acceptedTerms == true
+            && incoming().acceptedPrivacy == true
+            && incoming().readyToUse == 'SIM!!!'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'age', 'nickname', 'appGoal', 'discoverySource',
+              'acceptedTerms', 'acceptedPrivacy', 'termsAcceptedAt',
+              'readyToUse', 'onboardingCompleted', 'updatedAt'
+            ])
+          )
+          ||
+          // Ação 3: Atualizar apelido/objetivo no perfil após onboarding já concluído
+          (
+            isOwner(userId)
+            && isNotCurrentlySuspended(existing())
+            && incoming().uid == request.auth.uid
+            && existing().onboardingCompleted == true
+            && incoming().onboardingCompleted == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'appGoal', 'fullName', 'updatedAt'])
+          )
+          ||
+          // Ação 4: Atualizar seção ativa / heartbeat de presença e dispositivo/rede
+          (
+            isOwner(userId)
+            && isNotCurrentlySuspended(existing())
+            && incoming().uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastActivityAt', 'currentSection',
+              'lastDeviceId', 'lastDeviceFingerprint', 'lastDeviceLabel', 'lastNetworkId', 'lastNetworkLabel',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Ação 5: Aplicar auto-suspensão de 1 hora ao errar o código da Área Golfo
+          (
+            isOwner(userId)
+            && (!('permanentBan' in existing()) || existing().permanentBan == false)
+            && incoming().uid == request.auth.uid
+            && 'suspendedUntil' in incoming()
+            && incoming().suspendedUntil is timestamp
+            && incoming().suspendedUntil >= request.time + duration.value(50, 'm')
+            && incoming().suspendedUntil <= request.time + duration.value(70, 'm')
+            && 'suspendedAt' in incoming()
+            && incoming().suspendedAt == request.time
+            && 'suspensionReason' in incoming()
+            && incoming().suspensionReason is string
+            && incoming().suspensionReason.size() >= 3
+            && incoming().suspensionReason.size() <= 300
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'suspendedUntil', 'suspensionReason', 'suspendedAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isOwner(userId) && isValidId(userId) && isNotCurrentlySuspended(existing());
+    }
+
+    // Estado global de Reforma da plataforma (leitura por qualquer usuário autenticado; escrita exclusiva do administrador)
+    match /system_state/{stateId} {
+      allow get: if isVerifiedUser() && stateId == 'reforma';
+      allow list: if false;
+      allow create: if isAdmin()
+        && stateId == 'reforma'
+        && isValidReformaState(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && stateId == 'reforma'
+        && isValidReformaState(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'active',
+          'title',
+          'reason',
+          'plannedChangesSummary',
+          'lastReleasedChangelog',
+          'revisionNumber',
+          'scheduledReformaId',
+          'activatedByUid',
+          'activatedByEmail',
+          'activatedAt',
+          'deactivatedAt',
+          'estimatedEndAt',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Reformas programadas na Área Golfo (acesso exclusivo do administrador)
+    match /scheduled_reformas/{reformaId} {
+      allow get: if isAdmin() && isValidId(reformaId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isAdmin()
+        && isValidId(reformaId)
+        && isValidScheduledReforma(incoming(), reformaId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(reformaId)
+        && isValidScheduledReforma(incoming(), reformaId)
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status == 'scheduled' || existing().status == 'active')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'reason', 'plannedChangesSummary', 'scheduledFor',
+          'estimatedDurationMinutes', 'status', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(reformaId);
+    }
+
+    // Lista explícita de administradores
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isBootstrappedAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if false;
+      allow create: if isBootstrappedAdmin()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isBootstrappedAdmin()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+    }
+
+    // Índice de busca por hash SHA-256 (somente get por chave exata, nunca list, sem PII)
+    match /directory_lookups/{lookupId} {
+      allow get: if isVerifiedUser() && isValidLookupId(lookupId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidLookupId(lookupId)
+        && isValidDirectoryLookup(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidLookupId(lookupId)
+        && existing().uid == request.auth.uid
+        && isValidDirectoryLookup(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayLabel', 'photoURL', 'kind', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidLookupId(lookupId)
+        && existing().uid == request.auth.uid;
+    }
+
+    // Convites e sessões de trabalho em dupla (Notificações + Projetos compartilhados)
+    match /collaborations/{collabId} {
+      allow get: if isVerifiedUser()
+        && isValidId(collabId)
+        && request.auth.uid in existing().participantUids;
+      allow list: if isVerifiedUser()
+        && request.auth.uid in resource.data.participantUids;
+      allow create: if isVerifiedUser()
+        && isValidId(collabId)
+        && isValidCollaboration(incoming(), collabId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().toUid != request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().toUid));
+      allow update: if isVerifiedUser()
+        && isValidId(collabId)
+        && isValidCollaboration(incoming(), collabId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().participantUids == existing().participantUids
+        && incoming().mode == existing().mode
+        && existing().toUid == request.auth.uid
+        && existing().status == 'pending'
+        && (incoming().status == 'accepted' || incoming().status == 'rejected')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(collabId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+
+      // Bate-papo básico da dupla (somente após aceitação)
+      match /messages/{messageId} {
+        allow get: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(messageId)
+          && isAcceptedCollabMember(collabId);
+        allow list: if isVerifiedUser()
+          && request.auth.uid in resource.data.participantUids;
+        allow create: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(messageId)
+          && isValidCollabMessage(incoming(), collabId, messageId)
+          && isAcceptedCollabMember(collabId)
+          && incoming().participantUids == getCollabParent(collabId).data.participantUids
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // Metadados do projeto compartilhado (somente após aceitação)
+      match /shared_state/{stateId} {
+        allow get: if isVerifiedUser()
+          && isValidId(collabId)
+          && stateId == 'project'
+          && isAcceptedCollabMember(collabId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(collabId)
+          && stateId == 'project'
+          && isValidSharedProjectState(incoming(), collabId)
+          && isAcceptedCollabMember(collabId)
+          && incoming().participantUids == getCollabParent(collabId).data.participantUids
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(collabId)
+          && stateId == 'project'
+          && isValidSharedProjectState(incoming(), collabId)
+          && isAcceptedCollabMember(collabId)
+          && incoming().collabId == existing().collabId
+          && incoming().participantUids == existing().participantUids
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectId', 'projectName', 'namespace', 'description',
+            'targetMinecraftVersion', 'lastUpdatedByUid', 'lastUpdatedByName',
+            'fileCount', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // Arquivos individuais do projeto compartilhado (somente após aceitação)
+      match /shared_files/{fileDocId} {
+        allow get: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(fileDocId)
+          && isAcceptedCollabMember(collabId);
+        allow list: if isVerifiedUser()
+          && request.auth.uid in resource.data.participantUids;
+        allow create: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(fileDocId)
+          && isValidSharedProjectFile(incoming(), collabId, fileDocId)
+          && isAcceptedCollabMember(collabId)
+          && incoming().participantUids == getCollabParent(collabId).data.participantUids
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(fileDocId)
+          && isValidSharedProjectFile(incoming(), collabId, fileDocId)
+          && isAcceptedCollabMember(collabId)
+          && incoming().id == existing().id
+          && incoming().collabId == existing().collabId
+          && incoming().participantUids == existing().participantUids
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'path', 'kind', 'content', 'binaryBase64', 'mimeType', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(collabId)
+          && isValidId(fileDocId)
+          && isAcceptedCollabMember(collabId);
+      }
+    }
+
+    // Bloqueios persistentes de acesso por Conta, ID de Rede ou Dispositivo (somente get por hash exato; gerenciamento exclusivo do admin)
+    match /access_bans/{banId} {
+      allow get: if isVerifiedUser() && isValidBanDocId(banId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isAdmin()
+        && isValidBanDocId(banId)
+        && isValidAccessBan(incoming(), banId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidBanDocId(banId)
+        && isValidAccessBan(incoming(), banId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidBanDocId(banId);
+    }
+
+    // Documento de teste de conexão com o Firestore
+    match /test/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}

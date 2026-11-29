@@ -1,0 +1,6 @@
+{
+  "name": "Bedrock Add-on Studio",
+  "description": "Estúdio profissional de desenvolvimento de Add-ons para Minecraft Bedrock Edition com orquestração por IA, editor 3D, laboratório de texturas, editor de código, validação determinística e exportação .mcpack/.mcaddon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

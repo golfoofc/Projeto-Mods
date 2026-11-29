@@ -1,0 +1,678 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "Perfil de Usuário Mods Golfo",
+      "description": "Perfil completo, consentimento legal, telemetria de atividade e estado de suspensão do usuário autenticado no Mods Golfo",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "ID exclusivo do usuário no Firebase Auth",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nome obtido da conta Google",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail obtido da conta Google",
+          "maxLength": 150
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Foto de perfil do Google do usuário",
+          "maxLength": 500
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Nome informado pelo usuário no cadastro inicial",
+          "maxLength": 100
+        },
+        "age": {
+          "type": "integer",
+          "description": "Idade informada pelo usuário"
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Como o usuário deseja ser chamado no aplicativo",
+          "maxLength": 60
+        },
+        "appGoal": {
+          "type": "string",
+          "description": "Objetivo do usuário com o aplicativo",
+          "maxLength": 300
+        },
+        "discoverySource": {
+          "type": "string",
+          "description": "Como o usuário descobriu o aplicativo",
+          "maxLength": 100
+        },
+        "acceptedTerms": {
+          "type": "boolean",
+          "description": "Confirmação de leitura e aceite dos Termos e Condições"
+        },
+        "acceptedPrivacy": {
+          "type": "boolean",
+          "description": "Confirmação de leitura e aceite da Política de Privacidade"
+        },
+        "termsAcceptedAt": {
+          "type": "string",
+          "description": "Data ISO do aceite dos Termos e Política",
+          "maxLength": 40
+        },
+        "readyToUse": {
+          "type": "string",
+          "description": "Confirmação final de prontidão aplicável aos Termos",
+          "enum": ["SIM!!!"],
+          "maxLength": 10
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Indica se o cadastro inicial obrigatório foi concluído"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Timestamp de criação do perfil",
+          "maxLength": 40
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "description": "Timestamp do último acesso",
+          "maxLength": 40
+        },
+        "lastActivityAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Último heartbeat de atividade no aplicativo"
+        },
+        "currentSection": {
+          "type": "string",
+          "description": "Seção atual aberta pelo usuário no estúdio",
+          "maxLength": 40
+        },
+        "lastDeviceId": {
+          "type": "string",
+          "description": "Identificador persistente do último dispositivo usado",
+          "maxLength": 128
+        },
+        "lastDeviceFingerprint": {
+          "type": "string",
+          "description": "Assinatura de hardware/navegador do último dispositivo",
+          "maxLength": 128
+        },
+        "lastDeviceLabel": {
+          "type": "string",
+          "description": "Resumo legível do sistema/navegador do usuário",
+          "maxLength": 120
+        },
+        "lastNetworkId": {
+          "type": "string",
+          "description": "ID opaco de rede derivado no servidor",
+          "maxLength": 128
+        },
+        "lastNetworkLabel": {
+          "type": "string",
+          "description": "Rótulo mascarado da rede para exibição no painel",
+          "maxLength": 80
+        },
+        "suspendedUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp até quando a conta fica temporariamente desativada (1 hora)"
+        },
+        "suspensionReason": {
+          "type": "string",
+          "description": "Motivo da desativação ou banimento exibido no login",
+          "maxLength": 300
+        },
+        "suspendedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de quando a suspensão foi aplicada"
+        },
+        "permanentBan": {
+          "type": "boolean",
+          "description": "Indica bloqueio contínuo até liberação manual pelo desenvolvedor"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da última atualização"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "DirectoryLookup": {
+      "title": "Índice Seguro de Busca por Hash",
+      "description": "Mapeamento por hash SHA-256 de nome, apelido ou e-mail sem expor PII nem permitir listagem",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayLabel": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["email", "name", "nick"],
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["uid", "displayLabel", "kind", "updatedAt"]
+    },
+    "CollaborationInvite": {
+      "title": "Convite e Sessão de Trabalho em Dupla",
+      "description": "Convite de notificação e vínculo de colaboração em dupla no Mods Golfo",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "fromUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "fromName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "fromPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "toUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "toName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "toPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Par de UIDs participantes da dupla"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["new", "continue"],
+          "maxLength": 16
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "projectName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "targetVersion": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "fromName",
+        "toUid",
+        "toName",
+        "participantUids",
+        "mode",
+        "projectId",
+        "projectName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollaborationMessage": {
+      "title": "Mensagem do Bate-papo em Dupla",
+      "description": "Mensagem simples de texto no bate-papo de uma colaboração aceita",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "collabId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "senderUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "participantUids": {
+          "type": "array"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": ["id", "collabId", "senderUid", "senderName", "participantUids", "text", "createdAt"]
+    },
+    "SharedProjectState": {
+      "title": "Metadados do Projeto Compartilhado",
+      "description": "Estado compartilhado de projeto Bedrock entre a dupla",
+      "type": "object",
+      "properties": {
+        "collabId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "participantUids": {
+          "type": "array"
+        },
+        "projectId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "projectName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "namespace": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "targetMinecraftVersion": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "lastUpdatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastUpdatedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "fileCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "collabId",
+        "participantUids",
+        "projectId",
+        "projectName",
+        "namespace",
+        "targetMinecraftVersion",
+        "lastUpdatedByUid",
+        "updatedAt"
+      ]
+    },
+    "SharedProjectFile": {
+      "title": "Arquivo de Projeto Compartilhado",
+      "description": "Arquivo individual sincronizado entre os membros da dupla",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "collabId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "participantUids": {
+          "type": "array"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "binary"],
+          "maxLength": 16
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "binaryBase64": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "id",
+        "collabId",
+        "participantUids",
+        "path",
+        "kind",
+        "mimeType",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "ReformaState": {
+      "title": "Estado Global de Reforma da Plataforma",
+      "description": "Controla bloqueio global de manutenção/reforma para usuários regulares e publica novidades ao desligar",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["reforma"],
+          "maxLength": 20
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indica se a plataforma está bloqueada em reforma no momento"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "plannedChangesSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "lastReleasedChangelog": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "revisionNumber": {
+          "type": "integer",
+          "description": "Número sequencial da reforma aplicada"
+        },
+        "scheduledReformaId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "activatedByUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "activatedByEmail": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deactivatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "estimatedEndAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "active", "revisionNumber", "updatedAt"]
+    },
+    "ScheduledReforma": {
+      "title": "Reforma Programada da Área Golfo",
+      "description": "Agendamento de janela de reforma e pacote de mudanças planejadas pelo desenvolvedor",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "plannedChangesSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "scheduledFor": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "estimatedDurationMinutes": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "active", "completed", "cancelled"],
+          "maxLength": 16
+        },
+        "createdByUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "reason",
+        "scheduledFor",
+        "status",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "Registro de Administrador do Aplicativo",
+      "description": "Lista explícita de UIDs administradores autorizados",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["developer_admin"],
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "AccessBan": {
+      "title": "Bloqueio de Acesso (Conta, ID de Rede ou Dispositivo)",
+      "description": "Registra bloqueios temporários ou permanentes por conta, ID de rede ou dispositivo para resistência a VPN e troca de conta",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(acct|email|net|dev|fp)_[a-f0-9]{64}$",
+          "maxLength": 90
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["account", "network", "device"],
+          "maxLength": 16
+        },
+        "permanent": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "targetUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "deviceLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "networkLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdByUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "scope", "permanent", "reason", "createdByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Perfis privados dos usuários com isolamento estrito por UID e acesso administrativo apenas para o desenvolvedor"
+    },
+    "/directory_lookups/{lookupId}": {
+      "schema": "DirectoryLookup",
+      "description": "Índice por hash SHA-256 para verificar usuário por nome ou e-mail sem listagem nem exposição de PII"
+    },
+    "/collaborations/{collabId}": {
+      "schema": "CollaborationInvite",
+      "description": "Convites de trabalho em dupla, notificações e status de colaboração"
+    },
+    "/collaborations/{collabId}/messages/{messageId}": {
+      "schema": "CollaborationMessage",
+      "description": "Mensagens de texto do bate-papo interno da dupla"
+    },
+    "/collaborations/{collabId}/shared_state/{stateId}": {
+      "schema": "SharedProjectState",
+      "description": "Metadados do projeto compartilhado entre a dupla"
+    },
+    "/collaborations/{collabId}/shared_files/{fileDocId}": {
+      "schema": "SharedProjectFile",
+      "description": "Arquivos individuais do projeto compartilhado entre a dupla"
+    },
+    "/system_state/{stateId}": {
+      "schema": "ReformaState",
+      "description": "Estado global de Reforma da plataforma (documento fixo reforma)"
+    },
+    "/scheduled_reformas/{reformaId}": {
+      "schema": "ScheduledReforma",
+      "description": "Agendamentos de reformas criados na Área Golfo"
+    },
+    "/admins/{userId}": {
+      "schema": "AdminRecord",
+      "description": "Administradores autorizados da Área Golfo"
+    },
+    "/access_bans/{banId}": {
+      "schema": "AccessBan",
+      "description": "Bloqueios por conta, ID de rede ou dispositivo indexados por hash SHA-256"
+    }
+  }
+}
