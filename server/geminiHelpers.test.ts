@@ -15,7 +15,7 @@ import {
   SchemaType,
   type ModelCandidate,
 } from './geminiHelpers.ts';
-import { postAiJob, postJson } from '../src/utils/apiClient.ts';
+import { postAiJob, postJson, registerAiTurnstileHandlers } from '../src/utils/apiClient.ts';
 
 const TEST_CANDIDATES: ModelCandidate[] = [
   { model: 'gpt-6-luna:free', timeoutMs: 5000 },
@@ -169,7 +169,16 @@ test('buildFriendlyAiFailureMessage: diferencia cota compartilhada sem uso prév
   clearModelLocalUsage();
 });
 
-test('postJson: converte resposta HTML de timeout em erro amigável pt-BR', async () => {
+test('postJson: exige prova Turnstile em /api/ai/* e converte resposta HTML de timeout em erro amigável pt-BR', async () => {
+  await assert.rejects(
+    () => postJson('/api/ai/plan', { prompt: 'teste' }),
+    /Cloudflare Turnstile obrigatória/i,
+  );
+
+  const unregister = registerAiTurnstileHandlers({
+    getProof: async () => 'test-turnstile-proof-token',
+    clearProof: () => {},
+  });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () =>
     new Response('<!doctype html><html><body>504 Gateway Timeout</body></html>', {
@@ -184,6 +193,7 @@ test('postJson: converte resposta HTML de timeout em erro amigável pt-BR', asyn
     );
   } finally {
     globalThis.fetch = originalFetch;
+    unregister();
   }
 });
 
@@ -254,6 +264,10 @@ test('clearTransientProbeCooldowns: preserva consentimento 403 e cota 429 ativa,
 });
 
 test('postJson: envia envelope _b64 em rotas /api/* com UTF-8 e diferencia HTML 403 de timeout', async () => {
+  const unregister = registerAiTurnstileHandlers({
+    getProof: async () => 'test-turnstile-proof-token',
+    clearProof: () => {},
+  });
   const originalFetch = globalThis.fetch;
   let capturedBody: string | undefined;
   let capturedEncodingHeader: string | null = null;
@@ -306,10 +320,15 @@ test('postJson: envia envelope _b64 em rotas /api/* com UTF-8 e diferencia HTML 
     );
   } finally {
     globalThis.fetch = originalFetch;
+    unregister();
   }
 });
 
 test('postJson: faz retry em Failed to fetch transitório e traduz falha persistente para pt-BR', async () => {
+  const unregister = registerAiTurnstileHandlers({
+    getProof: async () => 'test-turnstile-proof-token',
+    clearProof: () => {},
+  });
   const originalFetch = globalThis.fetch;
   let calls = 0;
 
@@ -339,6 +358,7 @@ test('postJson: faz retry em Failed to fetch transitório e traduz falha persist
     );
   } finally {
     globalThis.fetch = originalFetch;
+    unregister();
   }
 });
 
@@ -377,6 +397,10 @@ test('formatSchemaForPrompt e extractOpenAiChoiceResult: gera esqueleto conciso 
 });
 
 test('postAiJob: inicia tarefa, tolera oscilação de rede no polling e retorna resultado', async () => {
+  const unregister = registerAiTurnstileHandlers({
+    getProof: async () => 'test-turnstile-proof-token',
+    clearProof: () => {},
+  });
   const originalFetch = globalThis.fetch;
   let pollCount = 0;
 
@@ -417,6 +441,7 @@ test('postAiJob: inicia tarefa, tolera oscilação de rede no polling e retorna 
     assert.ok(pollCount >= 3);
   } finally {
     globalThis.fetch = originalFetch;
+    unregister();
   }
 });
 

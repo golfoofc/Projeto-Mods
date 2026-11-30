@@ -19,6 +19,7 @@ import {
   runTextureAgent,
   runValidatorOptimizerAgent,
 } from './server/geminiService.ts';
+import { redactSecretsFromText } from './server/geminiHelpers.ts';
 import {
   activateServerReformaState,
   clearServerSuspension,
@@ -84,7 +85,9 @@ const IS_PROD =
 
 function handleAiError(res: express.Response, err: unknown) {
   const errorObj = err as Error & { statusCode?: number; status?: number };
-  const message = errorObj?.message || 'Erro interno ao processar requisição de IA.';
+  const message = redactSecretsFromText(
+    errorObj?.message || 'Erro interno ao processar requisição de IA.',
+  );
   const status = errorObj?.statusCode || errorObj?.status || 500;
   res.status(status >= 400 && status < 600 ? status : 500).json({
     error: message,
@@ -703,7 +706,9 @@ function extractClientApiConfig(req: express.Request): {
         const errorObj = err as Error & { statusCode?: number; status?: number };
         aiJobs.set(jobId, {
           status: 'error',
-          error: errorObj?.message || 'Erro interno ao processar requisição de IA.',
+          error: redactSecretsFromText(
+            errorObj?.message || 'Erro interno ao processar requisição de IA.',
+          ),
           statusCode: errorObj?.statusCode || errorObj?.status || 500,
           createdAt: now,
           updatedAt: Date.now(),

@@ -8,12 +8,12 @@ import {
   isTransientHttpStatus,
   isTransientNetworkError,
   markModelCooldown,
+  redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
 } from './geminiHelpers.ts';
 
 export const COARENA_BASE_URL = 'https://coarena.ai/api/v1';
-export const DEFAULT_COARENA_API_KEY = 'coa_87e9dbdeb6f4500677c5d1fbfb0051a7';
 
 export const COARENA_MODELS = [
   'gemini-3-8-flash',
@@ -28,8 +28,7 @@ export function isCoarenaModel(modelId: string): modelId is CoarenaModelId {
 }
 
 export function getCoarenaApiKey(): string {
-  const envKey = process.env.COARENA_API_KEY?.trim();
-  return envKey || DEFAULT_COARENA_API_KEY;
+  return process.env.COARENA_API_KEY?.trim() || '';
 }
 
 const MAX_CONCURRENT_COARENA = 2;
@@ -111,6 +110,14 @@ export async function fetchCoarenaCatalog(forceRefresh = false): Promise<{
 
   inFlightCoarenaCatalog = (async () => {
     const apiKey = getCoarenaApiKey();
+    if (!apiKey) {
+      return {
+        ok: false,
+        status: 503,
+        activeIds: cachedCoarenaCatalog ?? new Set<string>(COARENA_MODELS),
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
 
@@ -218,7 +225,7 @@ async function postCoarenaCompletion(params: {
       } catch {
         errorBody = await res.text();
       }
-      return { ok: false, status: res.status, errorBody };
+      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
     }
 
     const data = (await res.json()) as OpenAiCompatibleResponse;
@@ -246,6 +253,13 @@ export async function callCoarenaChatCompletion(params: {
   maxTokens?: number;
 }): Promise<string> {
   const apiKey = getCoarenaApiKey();
+  if (!apiKey) {
+    const err = new Error(
+      'Chave COARENA_API_KEY não configurada nos secrets do servidor.',
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
   const timeoutMs = params.timeoutMs ?? 25000;
   const maxTokens = params.maxTokens ?? 4000;
 
@@ -370,6 +384,14 @@ export async function probeCoarenaModel(
       available: false,
       status: cd.status,
       statusMessage: cd.message,
+    };
+  }
+
+  if (!getCoarenaApiKey()) {
+    return {
+      available: false,
+      status: 'unavailable',
+      statusMessage: 'Chave COARENA_API_KEY não configurada nos secrets do servidor.',
     };
   }
 

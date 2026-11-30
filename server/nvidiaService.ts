@@ -8,13 +8,12 @@ import {
   isTransientHttpStatus,
   isTransientNetworkError,
   markModelCooldown,
+  redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
 } from './geminiHelpers.ts';
 
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-export const DEFAULT_NVIDIA_API_KEY =
-  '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';
 
 export const NVIDIA_PRIORITY_MODELS = [
   'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -51,8 +50,7 @@ export function getNvidiaApiKey(customKey?: string): string {
   if (customKey && customKey.trim().startsWith('nvapi-')) {
     return customKey.trim();
   }
-  const envKey = process.env.NVIDIA_API_KEY?.trim();
-  return envKey || DEFAULT_NVIDIA_API_KEY;
+  return process.env.NVIDIA_API_KEY?.trim() || '';
 }
 
 const KNOWN_NVIDIA_METADATA: Record<string, { name: string; description: string }> = {
@@ -156,6 +154,16 @@ export async function fetchNvidiaModels(forceRefresh = false): Promise<{
 
   inFlightCatalogPromise = (async () => {
     const apiKey = getNvidiaApiKey();
+    if (!apiKey) {
+      catalogHealthy = false;
+      catalogErrorMessage = 'Chave NVIDIA_API_KEY não configurada nos secrets do servidor.';
+      return {
+        ok: false,
+        models: getCachedNvidiaModels(),
+        errorMessage: catalogErrorMessage,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
 
@@ -342,7 +350,7 @@ async function postNvidiaCompletion(params: {
       } catch {
         errorBody = await res.text();
       }
-      return { ok: false, status: res.status, errorBody };
+      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
     }
 
     const data = (await res.json()) as OpenAiCompatibleResponse;
@@ -371,6 +379,13 @@ export async function callNvidiaChatCompletion(params: {
   apiKey?: string;
 }): Promise<string> {
   const apiKey = getNvidiaApiKey(params.apiKey);
+  if (!apiKey) {
+    const err = new Error(
+      'Chave NVIDIA_API_KEY não configurada nos secrets do servidor. Configure nos Secrets ou informe sua chave própria nvapi- nas Configurações.',
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
   const timeoutMs = params.timeoutMs ?? 35000;
   // Aumentado para 4500 para permitir raciocínio prévio em modelos como Nemotron
   const maxTokens = Math.max(params.maxTokens ?? 4000, 2500);
@@ -507,6 +522,14 @@ export async function probeNvidiaModel(
       available: false,
       status: cd.status,
       statusMessage: cd.message,
+    };
+  }
+
+  if (!getNvidiaApiKey()) {
+    return {
+      available: false,
+      status: 'unavailable',
+      statusMessage: 'Chave NVIDIA_API_KEY não configurada nos secrets do servidor.',
     };
   }
 

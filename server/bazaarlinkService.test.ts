@@ -5,16 +5,25 @@ import {
   fetchBazaarLinkModels,
   generateBazaarLinkJson,
   getBazaarLinkApiKey,
+  getCachedBazaarLinkModels,
   isBazaarLinkModel,
   toBazaarLinkApiModelId,
 } from './bazaarlinkService.ts';
 import { isNvidiaModel } from './nvidiaService.ts';
 
-test('BazaarLink Config: chave e endpoint configurados corretamente', () => {
+test('BazaarLink Config: lê exclusivamente de process.env.BAZAARLINK_API_KEY sem segredo hardcoded', () => {
   assert.equal(BAZAARLINK_BASE_URL, 'https://api.bazaarlink.ai/v1');
-  const key = getBazaarLinkApiKey();
-  assert.ok(key.startsWith('sk-bl-'));
-  assert.equal(key, 'sk-bl-0a7RfwFAxDoC_oe2f7jwDi1v7Yna8BZ5ANN7k0rJ0qlPtGQo');
+  const prevEnv = process.env.BAZAARLINK_API_KEY;
+  try {
+    delete process.env.BAZAARLINK_API_KEY;
+    assert.equal(getBazaarLinkApiKey(), '');
+
+    process.env.BAZAARLINK_API_KEY = 'sk-bl-mock-env-secret-0001';
+    assert.equal(getBazaarLinkApiKey(), 'sk-bl-mock-env-secret-0001');
+  } finally {
+    if (prevEnv === undefined) delete process.env.BAZAARLINK_API_KEY;
+    else process.env.BAZAARLINK_API_KEY = prevEnv;
+  }
 });
 
 test('BazaarLink Prefix & Routing: aceita apenas modelos disponíveis no plano e evita colisão', () => {
@@ -26,20 +35,19 @@ test('BazaarLink Prefix & Routing: aceita apenas modelos disponíveis no plano e
   assert.equal(toBazaarLinkApiModelId('bazaarlink/qwen/qwen3.7-flash:free'), 'qwen/qwen3.7-flash:free');
 });
 
-test('BazaarLink Catalog: retorna apenas modelos disponíveis no plano da chave (gratuitos quando saldo = 0)', async () => {
+test('BazaarLink Catalog: mantém catálogo local de modelos gratuitos mesmo sem secret configurado', async () => {
+  const cached = getCachedBazaarLinkModels();
+  assert.ok(cached.length >= 6);
+  assert.ok(cached.every((m) => m.id.startsWith('bazaarlink/') && m.tier === 'free'));
+
   const catalog = await fetchBazaarLinkModels(true);
-  assert.equal(catalog.ok, true);
   assert.ok(catalog.models.length >= 6);
-  assert.ok(catalog.models.every((m) => m.id.startsWith('bazaarlink/')));
-  if (catalog.remainingCredits <= 0) {
-    assert.equal(
-      catalog.models.every((m) => m.tier === 'free'),
-      true,
-    );
+  if (!getBazaarLinkApiKey()) {
+    assert.equal(catalog.ok, false);
   }
 });
 
-test('BazaarLink Live Completion: gera JSON válido via modelo gratuito BazaarLink', async () => {
+test('BazaarLink Live Completion: gera JSON válido quando configurado ou HTTP 503 sem secret', async () => {
   try {
     const result = await generateBazaarLinkJson<{ ok: boolean }>({
       model: 'bazaarlink/beam-free',

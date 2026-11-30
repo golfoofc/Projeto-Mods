@@ -1,4 +1,4 @@
-import { getSyncLocalApiConfig } from './storage.ts';
+import { getLocalApiConfigAsync } from './storage.ts';
 
 function encodeBase64Utf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -90,7 +90,7 @@ async function requestJson<T>(
   }
 
   if (url.startsWith('/api/ai/')) {
-    const customConfig = getSyncLocalApiConfig();
+    const customConfig = await getLocalApiConfigAsync();
     if (customConfig.apiMode !== 'mods_golfo' && customConfig.customApiKey) {
       mergedHeaders.set('X-Custom-Api-Key', customConfig.customApiKey);
       mergedHeaders.set(
@@ -245,7 +245,7 @@ export async function postJson<T>(
     typeof payload === 'object' &&
     !Array.isArray(payload)
   ) {
-    const customConfig = getSyncLocalApiConfig();
+    const customConfig = await getLocalApiConfigAsync();
     if (
       customConfig.apiMode === 'custom_openrouter' &&
       customConfig.customApiKey &&
@@ -316,7 +316,7 @@ export async function postAiJob<T>(
 ): Promise<T> {
   let effectivePayload = payload;
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-    const customConfig = getSyncLocalApiConfig();
+    const customConfig = await getLocalApiConfigAsync();
     if (
       customConfig.apiMode === 'custom_openrouter' &&
       customConfig.customApiKey &&

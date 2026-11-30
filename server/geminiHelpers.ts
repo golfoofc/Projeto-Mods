@@ -283,12 +283,24 @@ export async function withTimeout<T>(
   }
 }
 
+export function redactSecretsFromText(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bnvapi-[A-Za-z0-9_-]{12,}/g, 'nvapi-[REDACTED]')
+    .replace(/\bsk-or-(?:v\d+-)?[A-Za-z0-9_-]{12,}/g, 'sk-or-[REDACTED]')
+    .replace(/\bsk-bl-[A-Za-z0-9_-]{12,}/g, 'sk-bl-[REDACTED]')
+    .replace(/\bcoa_[A-Za-z0-9_-]{12,}/g, 'coa_[REDACTED]')
+    .replace(/\bmstrl_[A-Za-z0-9_-]{12,}/g, 'mstrl_[REDACTED]')
+    .replace(/\b0x4AAAA[A-Za-z0-9_-]{16,}/g, '0x4AAAA[REDACTED]');
+}
+
 export function buildFriendlyAiFailureMessage(
   attempts: ModelAttemptFailure[],
 ): { message: string; statusCode: number } {
   const uniqueModels = Array.from(new Set(attempts.map((a) => a.model)));
   const modelsList = uniqueModels.join(' → ');
-  const combined = attempts.map((a) => a.message.toUpperCase()).join(' | ');
+  const combined = attempts.map((a) => redactSecretsFromText(a.message).toUpperCase()).join(' | ');
   const statuses = attempts
     .map((a) => a.statusCode)
     .filter((s): s is number => typeof s === 'number');
@@ -375,6 +387,13 @@ export function buildFriendlyAiFailureMessage(
     };
   }
 
+  if (combined.includes('NÃO CONFIGURADA') || combined.includes('NAO CONFIGURADA') || combined.includes('NOT_CONFIGURED')) {
+    return {
+      statusCode: 503,
+      message: `A chave de servidor para ${modelsList} ainda não foi configurada nos Secrets do ambiente. Configure a variável correspondente no servidor ou utilize sua chave própria (BYOK) nas Configurações.`,
+    };
+  }
+
   if (statuses.some((s) => s === 503) || combined.includes('HIGH DEMAND') || combined.includes('UNAVAILABLE')) {
     return {
       statusCode: 503,
@@ -390,9 +409,10 @@ export function buildFriendlyAiFailureMessage(
   }
 
   const last = attempts[attempts.length - 1];
+  const safeLastMessage = last?.message ? redactSecretsFromText(last.message) : 'falha desconhecida';
   return {
     statusCode: last?.statusCode && last.statusCode >= 400 ? last.statusCode : 502,
-    message: `Não foi possível concluir a geração via ${modelsList}: ${last?.message || 'falha desconhecida'}.`,
+    message: `Não foi possível concluir a geração via ${modelsList}: ${safeLastMessage}.`,
   };
 }
 
@@ -566,7 +586,7 @@ export function extractOpenAiChoiceResult(
   modelLabel: string,
 ): { text: string | null; finishReason: string | null } {
   if (data?.error) {
-    const errMsg = data.error.message || JSON.stringify(data.error);
+    const errMsg = redactSecretsFromText(data.error.message || JSON.stringify(data.error));
     const errStatus = inferStatusCodeFromPayloadError(data.error.code, data.error.type, errMsg);
     const err = new Error(
       `Falha na chamada ${providerLabel} (${modelLabel}) [HTTP ${errStatus}]: ${errMsg.slice(0, 300)}`,

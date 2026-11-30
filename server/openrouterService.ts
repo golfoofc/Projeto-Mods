@@ -8,6 +8,7 @@ import {
   isTransientHttpStatus,
   isTransientNetworkError,
   markModelCooldown,
+  redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
 } from './geminiHelpers.ts';
@@ -102,8 +103,9 @@ export async function callOpenRouterChatCompletion(params: {
         }
       }
 
+      const safeErrorBody = redactSecretsFromText(errorBody).slice(0, 300);
       const err = new Error(
-        `Falha na chamada OpenRouter (${params.model}) [HTTP ${res.status}]: ${errorBody.slice(0, 300)}`,
+        `Falha na chamada OpenRouter (${params.model}) [HTTP ${res.status}]: ${safeErrorBody}`,
       ) as Error & { statusCode?: number };
       err.statusCode = res.status;
       throw err;

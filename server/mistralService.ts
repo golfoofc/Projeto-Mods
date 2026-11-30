@@ -8,12 +8,12 @@ import {
   isTransientHttpStatus,
   isTransientNetworkError,
   markModelCooldown,
+  redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
 } from './geminiHelpers.ts';
 
 export const MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
-export const DEFAULT_MISTRAL_API_KEY = 'mstrl_61XyRhBXfMy7HwWH8BQYs0kVGTIYEGlp_27ual2';
 
 export const MISTRAL_PRIORITY_MODELS = [
   'codestral-latest',
@@ -68,8 +68,7 @@ interface MistralChatResponse {
 }
 
 export function getMistralApiKey(): string {
-  const envKey = process.env.MISTRAL_API_KEY?.trim();
-  return envKey || DEFAULT_MISTRAL_API_KEY;
+  return process.env.MISTRAL_API_KEY?.trim() || '';
 }
 
 function isChatCapableMistralModel(m: RawMistralModel): m is RawMistralModel & { id: string } {
@@ -195,6 +194,18 @@ export async function fetchMistralModels(forceRefresh = false): Promise<{
 
   inFlightCatalogPromise = (async () => {
     const apiKey = getMistralApiKey();
+    if (!apiKey) {
+      planActive = false;
+      catalogHealthy = false;
+      catalogErrorMessage = 'Chave MISTRAL_API_KEY não configurada nos secrets do servidor.';
+      return {
+        ok: false,
+        planActive: false,
+        models: [],
+        errorMessage: catalogErrorMessage,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
 
@@ -347,7 +358,7 @@ async function postMistralCompletion(params: {
       } catch {
         errorBody = await res.text();
       }
-      return { ok: false, status: res.status, errorBody };
+      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
     }
 
     const data = (await res.json()) as MistralChatResponse;
@@ -375,6 +386,13 @@ export async function callMistralChatCompletion(params: {
   maxTokens?: number;
 }): Promise<string> {
   const apiKey = getMistralApiKey();
+  if (!apiKey) {
+    const err = new Error(
+      'Chave MISTRAL_API_KEY não configurada nos secrets do servidor.',
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
   const timeoutMs = params.timeoutMs ?? 28000;
   const maxTokens = params.maxTokens ?? 4500;
 

@@ -19,14 +19,22 @@ test('Coarena Models: inclui todos os modelos solicitados pelo usuário', () => 
   assert.equal(isCoarenaModel('desconhecido'), false);
 });
 
-test('Coarena API Key: chave coa_87e9dbdeb6f4500677c5d1fbfb0051a7 configurada e ativa', () => {
-  const key = getCoarenaApiKey();
-  assert.ok(key.startsWith('coa_'));
-  assert.equal(key, 'coa_87e9dbdeb6f4500677c5d1fbfb0051a7');
+test('Coarena API Key: lê exclusivamente de process.env.COARENA_API_KEY sem segredos hardcoded', () => {
+  const prevEnv = process.env.COARENA_API_KEY;
+  try {
+    delete process.env.COARENA_API_KEY;
+    assert.equal(getCoarenaApiKey(), '');
+
+    process.env.COARENA_API_KEY = 'coa_mock_env_secret_0001';
+    assert.equal(getCoarenaApiKey(), 'coa_mock_env_secret_0001');
+  } finally {
+    if (prevEnv === undefined) delete process.env.COARENA_API_KEY;
+    else process.env.COARENA_API_KEY = prevEnv;
+  }
 });
 
-test('Coarena Probe: verifica disponibilidade dos modelos', async () => {
-  const validStatuses = new Set(['available', 'quota_exceeded', 'unavailable']);
+test('Coarena Probe: verifica disponibilidade dos modelos de acordo com secret configurado', async () => {
+  const validStatuses = new Set(['available', 'quota_exceeded', 'requires_paid_key', 'unavailable']);
   const deepseekProbe = await probeCoarenaModel('deepseek-v4-1-flash-1017');
   assert.equal(validStatuses.has(deepseekProbe.status), true);
 
@@ -35,9 +43,13 @@ test('Coarena Probe: verifica disponibilidade dos modelos', async () => {
 
   const gpt6Probe = await probeCoarenaModel('gpt-6-luna');
   assert.equal(validStatuses.has(gpt6Probe.status), true);
+
+  if (!getCoarenaApiKey()) {
+    assert.equal(deepseekProbe.status, 'unavailable');
+  }
 });
 
-test('Coarena JSON Generation: deepseek-v4-1-flash-1017 retorna JSON parseável ou erro HTTP estruturado', async () => {
+test('Coarena JSON Generation: retorna JSON parseável quando configurado ou HTTP 503 estruturado sem secret', async () => {
   try {
     const result = await generateCoarenaJson<{ ok: boolean; model: string }>({
       model: 'deepseek-v4-1-flash-1017',

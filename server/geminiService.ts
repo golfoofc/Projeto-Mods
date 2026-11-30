@@ -228,8 +228,13 @@ export async function getModelsStatus(options?: {
     });
 
   if (!shouldProbe) {
+    const nvidiaConfigured = Boolean(getNvidiaApiKey());
+    const coarenaConfigured = Boolean(getCoarenaApiKey());
+    const bazaarConfigured = Boolean(getBazaarLinkApiKey());
+    const mistralConfigured = Boolean(getMistralApiKey());
+
     const nvidiaCached = getCachedNvidiaModels().map((nm): ModelStatusItem => {
-      const summary = getNvidiaModelStatusSummary(nm.id, true);
+      const summary = getNvidiaModelStatusSummary(nm.id, nvidiaConfigured);
       return {
         id: nm.id,
         name: nm.name,
@@ -237,12 +242,14 @@ export async function getModelsStatus(options?: {
         tier: nm.tier,
         provider: 'nvidia',
         status: summary.status,
-        statusMessage: summary.statusMessage,
+        statusMessage: nvidiaConfigured
+          ? summary.statusMessage
+          : 'Chave NVIDIA_API_KEY não configurada nos secrets do servidor (ou informe sua nvapi-).',
       };
     });
 
     const bazaarCached = getCachedBazaarLinkModels().map((bm): ModelStatusItem => {
-      const summary = getBazaarLinkModelStatusSummary(bm.id, true, bm.tier);
+      const summary = getBazaarLinkModelStatusSummary(bm.id, bazaarConfigured, bm.tier);
       return {
         id: bm.id,
         name: bm.name,
@@ -250,12 +257,14 @@ export async function getModelsStatus(options?: {
         tier: bm.tier,
         provider: 'bazaarlink',
         status: summary.status,
-        statusMessage: summary.statusMessage,
+        statusMessage: bazaarConfigured
+          ? summary.statusMessage
+          : 'Chave BAZAARLINK_API_KEY não configurada nos secrets do servidor.',
       };
     });
 
     const mistralCached = getCachedMistralModels().map((mm): ModelStatusItem => {
-      const summary = getMistralModelStatusSummary(mm.id, true);
+      const summary = getMistralModelStatusSummary(mm.id, mistralConfigured);
       return {
         id: mm.id,
         name: mm.name,
@@ -263,7 +272,9 @@ export async function getModelsStatus(options?: {
         tier: 'paid',
         provider: 'mistral',
         status: summary.status,
-        statusMessage: summary.statusMessage,
+        statusMessage: mistralConfigured
+          ? summary.statusMessage
+          : 'Chave MISTRAL_API_KEY não configurada nos secrets do servidor.',
       };
     });
 
@@ -272,8 +283,12 @@ export async function getModelsStatus(options?: {
         ...nvidiaCached,
         ...KNOWN_MODELS.map((m) => ({
           ...m,
-          status: 'available' as const,
-          statusMessage: 'Disponível via API Golfo AI ativa.',
+          status: (coarenaConfigured ? 'available' : 'unavailable') as
+            | 'available'
+            | 'unavailable',
+          statusMessage: coarenaConfigured
+            ? 'Disponível via API Golfo AI ativa.'
+            : 'Chave COARENA_API_KEY não configurada nos secrets do servidor.',
         })),
         ...bazaarCached,
         ...mistralCached,

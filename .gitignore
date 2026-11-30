@@ -1,10 +1,34 @@
+# Dependências e builds
 node_modules/
 build/
 dist/
 coverage/
+*.tsbuildinfo
+
+# Sistema operacional e logs
 .DS_Store
 *.log
-.env*
-!.env.example
-.golfo-bans.json
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+bun-debug.log*
 
+# Variáveis de ambiente e segredos locais (nunca enviar ao GitHub)
+.env
+.env.*
+!.env.example
+
+# Certificados, chaves privadas e contas de serviço
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*serviceAccount*.json
+*credentials*.json
+firebase-adminsdk-*.json
+
+# Estado local em runtime e rascunhos sensíveis
+.golfo-bans.json
+.golfo-*.json
+DRAFT_firestore.rules

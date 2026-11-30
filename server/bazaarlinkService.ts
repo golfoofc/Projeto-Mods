@@ -8,12 +8,12 @@ import {
   isTransientHttpStatus,
   isTransientNetworkError,
   markModelCooldown,
+  redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
 } from './geminiHelpers.ts';
 
 export const BAZAARLINK_BASE_URL = 'https://api.bazaarlink.ai/v1';
-export const DEFAULT_BAZAARLINK_API_KEY = 'sk-bl-0a7RfwFAxDoC_oe2f7jwDi1v7Yna8BZ5ANN7k0rJ0qlPtGQo';
 export const BAZAARLINK_PREFIX = 'bazaarlink/';
 
 export const BAZAARLINK_FALLBACK_FREE_MODELS: ReadonlyArray<{
@@ -79,8 +79,7 @@ interface BazaarLinkChatResponse {
 }
 
 export function getBazaarLinkApiKey(): string {
-  const envKey = process.env.BAZAARLINK_API_KEY?.trim();
-  return envKey || DEFAULT_BAZAARLINK_API_KEY;
+  return process.env.BAZAARLINK_API_KEY?.trim() || '';
 }
 
 export function toBazaarLinkCatalogId(rawId: string): string {
@@ -228,6 +227,17 @@ export async function fetchBazaarLinkModels(forceRefresh = false): Promise<{
 
   inFlightCatalogPromise = (async () => {
     const apiKey = getBazaarLinkApiKey();
+    if (!apiKey) {
+      catalogHealthy = false;
+      catalogErrorMessage = 'Chave BAZAARLINK_API_KEY não configurada nos secrets do servidor.';
+      return {
+        ok: false,
+        models: getCachedBazaarLinkModels(),
+        remainingCredits: 0,
+        errorMessage: catalogErrorMessage,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
 
@@ -400,7 +410,7 @@ async function postBazaarLinkCompletion(params: {
       } catch {
         errorBody = await res.text();
       }
-      return { ok: false, status: res.status, errorBody };
+      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
     }
 
     const data = (await res.json()) as BazaarLinkChatResponse;
@@ -428,6 +438,13 @@ export async function callBazaarLinkChatCompletion(params: {
   maxTokens?: number;
 }): Promise<string> {
   const apiKey = getBazaarLinkApiKey();
+  if (!apiKey) {
+    const err = new Error(
+      'Chave BAZAARLINK_API_KEY não configurada nos secrets do servidor.',
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
+    throw err;
+  }
   const rawModel = toBazaarLinkApiModelId(params.model);
   const timeoutMs = params.timeoutMs ?? 28000;
   const maxTokens = params.maxTokens ?? 4500;
