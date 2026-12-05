@@ -29,6 +29,7 @@ import type {
 } from '../types/addon';
 import { inferMimeType } from '../utils/pathUtils';
 import { postJson } from '../utils/apiClient';
+import { CustomSelect } from './common/CustomSelect';
 import {
   buildAttachmentsContextPrompt,
   convertAttachmentToProjectFile,
@@ -802,21 +803,19 @@ export const AICreatorView: React.FC<AICreatorViewProps> = ({
               <div className="mt-4 space-y-3">
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div>
-                    <label htmlFor="assist-file-select" className="block text-xs font-medium text-slate-300">
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
                       Arquivo alvo
                     </label>
-                    <select
-                      id="assist-file-select"
+                    <CustomSelect
+                      ariaLabel="Arquivo alvo"
                       value={assistFile || editableProjectFiles[0]}
-                      onChange={(e) => setAssistFile(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100"
-                    >
-                      {editableProjectFiles.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setAssistFile(val)}
+                      options={editableProjectFiles.map((p) => ({
+                        value: p,
+                        label: p,
+                      }))}
+                      className="w-full"
+                    />
                   </div>
                   <div>
                     <label htmlFor="assist-instr" className="block text-xs font-medium text-slate-300">

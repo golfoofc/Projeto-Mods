@@ -20,3 +20,6 @@
 10. Re-opening a `completed` or `cancelled` `/scheduled_reformas/{id}` document.
 11. Unauthenticated read or write on `/scheduled_reformas/{id}` or `/admins/{uid}`.
 12. Path ID poisoning on `/scheduled_reformas/{badId}` containing spaces, slashes, or length > 128.
+13. Non-author resetting or inflating `likesCount` / `downloadsCount` on `/community_showcase/{itemId}` beyond a +1 atomic increment, or publishing new showcase items with pre-inflated counters.
+14. Unauthenticated read on `/test/{docId}`.
+

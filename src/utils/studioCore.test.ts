@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { createProjectFromTemplate } from './projectTemplates';
-import { applyAutoFixToFiles, generateAutoFixForIssue, validateProject } from './bedrockValidator';
+import { createProjectFromTemplate } from './projectTemplates.ts';
+import { applyAutoFixToFiles, generateAutoFixForIssue, validateProject } from './bedrockValidator.ts';
 import {
   buildAndVerifyExportArchive,
   buildProjectFromImportedArchive,
   inspectAndExtractArchive,
-} from './packager';
-import { isUnsafePath, normalizeProjectPath } from './pathUtils';
-import { createPixelGridPngBase64, isPngHeaderValid, base64ToUint8Array } from './pngHelper';
-import { parseBedrockGeometry, collectAllUvRects } from './bedrockGeometry';
+} from './packager.ts';
+import { isUnsafePath, normalizeProjectPath } from './pathUtils.ts';
+import {
+  createPixelGridPngBase64,
+  isPngHeaderValid,
+  base64ToUint8Array,
+  parseHexColor,
+} from './pngHelper.ts';
+import { parseBedrockGeometry, collectAllUvRects } from './bedrockGeometry.ts';
 
 test('TESTE 1: Criar projeto vazio e validar estrutura inicial', () => {
   const project = createProjectFromTemplate({
@@ -187,4 +192,84 @@ test('Compatibilidade Bedrock 2026: Versão padrão 1.26.20, min_engine_version 
   assert.equal(validation2620.structurallyValid, true);
   assert.equal(validation2620.issues.filter((i) => i.severity === 'error').length, 0);
 });
+
+test('Validador JS estático: suporta regex literals e template literals aninhados sem falsos positivos', () => {
+  const project = createProjectFromTemplate({ name: 'Script Check', templateId: 'empty' });
+  project.files['behavior_pack/scripts/main.js'] = {
+    path: 'behavior_pack/scripts/main.js',
+    kind: 'text',
+    mimeType: 'application/javascript',
+    content: [
+      'const pattern = /\\{["\']([a-z/]+)\\}/g;',
+      'const division = (10 + 2) / 3;',
+      'const label = `status: ${division > 2 ? `ok-${pattern.source}` : "low"}`;',
+      'export function run(x) { return `${label}:${x / 2}`; }',
+    ].join('\n'),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+  const result = validateProject(project);
+  assert.equal(
+    result.issues.filter((i) => i.category === 'scripts' && i.severity === 'error').length,
+    0,
+  );
+});
+
+test('Validador JSON: verifica recipes, loot_tables, spawn_rules, animations e animation_controllers', () => {
+  const project = createProjectFromTemplate({ name: 'Extra Schemas', templateId: 'empty' });
+  project.files['behavior_pack/recipes/broken_recipe.json'] = {
+    path: 'behavior_pack/recipes/broken_recipe.json',
+    kind: 'text',
+    mimeType: 'application/json',
+    content: JSON.stringify({ format_version: '1.20.0' }),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+  project.files['behavior_pack/loot_tables/broken_loot.json'] = {
+    path: 'behavior_pack/loot_tables/broken_loot.json',
+    kind: 'text',
+    mimeType: 'application/json',
+    content: JSON.stringify({}),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+  project.files['behavior_pack/spawn_rules/broken_spawn.json'] = {
+    path: 'behavior_pack/spawn_rules/broken_spawn.json',
+    kind: 'text',
+    mimeType: 'application/json',
+    content: JSON.stringify({ format_version: '1.8.0' }),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+  project.files['resource_pack/animations/broken_anim.json'] = {
+    path: 'resource_pack/animations/broken_anim.json',
+    kind: 'text',
+    mimeType: 'application/json',
+    content: JSON.stringify({ format_version: '1.8.0' }),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+  project.files['resource_pack/animation_controllers/broken_ac.json'] = {
+    path: 'resource_pack/animation_controllers/broken_ac.json',
+    kind: 'text',
+    mimeType: 'application/json',
+    content: JSON.stringify({ format_version: '1.10.0' }),
+    updatedAt: Date.now(),
+    userModified: true,
+  };
+
+  const result = validateProject(project);
+  const paths = new Set(result.issues.filter((i) => i.severity === 'error').map((i) => i.filePath));
+  assert.ok(paths.has('behavior_pack/recipes/broken_recipe.json'));
+  assert.ok(paths.has('behavior_pack/loot_tables/broken_loot.json'));
+  assert.ok(paths.has('behavior_pack/spawn_rules/broken_spawn.json'));
+  assert.ok(paths.has('resource_pack/animations/broken_anim.json'));
+  assert.ok(paths.has('resource_pack/animation_controllers/broken_ac.json'));
+});
+
+test('PNG helper: parseHexColor preserva alfa 00 e evita NaN em alfa inválido', () => {
+  assert.deepEqual(parseHexColor('#11223300'), [0x11, 0x22, 0x33, 0]);
+  assert.deepEqual(parseHexColor('#112233ZZ'), [0x11, 0x22, 0x33, 255]);
+});
+
 

@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 interface MarkdownContentProps {
   content: string;
@@ -15,9 +16,10 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ content, class
   const html = useMemo(() => {
     try {
       const raw = marked.parse(content ?? '');
-      return typeof raw === 'string' ? raw : String(raw);
+      const htmlString = typeof raw === 'string' ? raw : String(raw);
+      return DOMPurify.sanitize(htmlString, { USE_PROFILES: { html: true } });
     } catch {
-      return content ?? '';
+      return '';
     }
   }, [content]);
 

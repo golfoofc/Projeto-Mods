@@ -5,6 +5,7 @@ import {
   Code2,
   Cpu,
   FolderKanban,
+  Globe,
   Home,
   Menu,
   PackageCheck,
@@ -32,6 +33,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Painel Inicial', shortLabel: 'Início', icon: Home },
   { id: 'ai-creator', label: 'Criador com IA', shortLabel: 'IA', icon: Wand2 },
+  { id: 'community', label: 'Galeria Comunitária', shortLabel: 'Galeria', icon: Globe },
   { id: 'model-studio', label: 'Estúdio 3D', shortLabel: '3D', icon: Box },
   { id: 'texture-lab', label: 'Laboratório de Texturas', shortLabel: 'Texturas', icon: Palette },
   { id: 'code-lab', label: 'Laboratório de Código', shortLabel: 'Código', icon: Code2 },

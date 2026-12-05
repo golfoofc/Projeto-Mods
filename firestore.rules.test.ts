@@ -52,4 +52,10 @@ test('Dirty Dozen protections: PII isolation, email_verified guard, and anti-tam
   assert.ok(rulesContent.includes('isValidReformaState(incoming())'));
   assert.ok(rulesContent.includes('isValidScheduledReforma(incoming(), reformaId)'));
   assert.ok(rulesContent.includes("existing().status == 'scheduled' || existing().status == 'active'"));
+
+  // Community showcase counter increment-by-one guard & authenticated /test check
+  assert.ok(rulesContent.includes('match /community_showcase/{itemId}'));
+  assert.ok(rulesContent.includes('isCounterIncrementedByOne'));
+  assert.ok(rulesContent.includes("incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'downloadsCount', 'updatedAt'])"));
+  assert.ok(rulesContent.includes('match /test/{docId} {\n      allow read: if isSignedIn();'));
 });

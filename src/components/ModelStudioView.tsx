@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   Box,
+  Camera,
   Download,
   Eye,
   Grid,
@@ -23,11 +24,19 @@ import {
   createDolphinGeometry,
   createItemSpriteGeometry,
   createSpawnEggGeometry,
+  detectTextureCategory,
   parseBedrockGeometry,
+  type TextureCategory,
 } from '../utils/bedrockGeometry';
 import { createSpawnEggPngBase64 } from '../utils/pngHelper';
 import { normalizeProjectPath } from '../utils/pathUtils';
 import { postJson } from '../utils/apiClient';
+import {
+  renderShowcasePackIcon,
+  SCENERY_OPTIONS,
+  type SceneryTheme,
+} from '../utils/packIconRenderer';
+import { CustomSelect } from './common/CustomSelect';
 
 interface ModelStudioViewProps {
   project: AddonProject | null;
@@ -38,17 +47,7 @@ interface ModelStudioViewProps {
   onSaveFile: (path: string, file: ProjectFile) => void;
 }
 
-export type TextureCategory = 'spawn_egg' | 'block' | 'item' | 'entity' | 'pack_icon' | 'unknown';
-
-export function detectTextureCategory(path: string): TextureCategory {
-  const lower = path.toLowerCase();
-  if (/spawn_egg|spawn|ovo/.test(lower)) return 'spawn_egg';
-  if (/textures\/blocks\/|block|bloco|terreno|tijolo|brick/.test(lower)) return 'block';
-  if (/textures\/items\/|item|sword|espada|pickaxe|axe|machado|ferramenta|tool/.test(lower)) return 'item';
-  if (/textures\/entity\/|entity|entidade|golfinho|dolphin|mob|skin/.test(lower)) return 'entity';
-  if (/pack_icon/.test(lower)) return 'pack_icon';
-  return 'unknown';
-}
+export { detectTextureCategory, type TextureCategory };
 
 export const VIRTUAL_SPAWN_EGG = 'virtual:spawn_egg';
 export const VIRTUAL_FULL_BLOCK = 'virtual:full_block';
@@ -191,31 +190,68 @@ function createVoxelItemMesh(img: HTMLImageElement, castShadow = true): THREE.Me
 
 function createMinecraftBoxGeometry(
   size: [number, number, number],
-  uvOrigin: [number, number],
+  uvSpec: number[] | Record<string, { uv?: number[]; uv_size?: number[] }>,
   texW: number,
   texH: number,
+  inflate = 0,
+  mirror = false,
 ): THREE.BoxGeometry {
   const [w, h, d] = size;
-  const geom = new THREE.BoxGeometry(w / 16, h / 16, d / 16);
-  const [u, v] = uvOrigin;
+  const geom = new THREE.BoxGeometry(
+    Math.max(0.01, (w + inflate * 2) / 16),
+    Math.max(0.01, (h + inflate * 2) / 16),
+    Math.max(0.01, (d + inflate * 2) / 16),
+  );
 
-  const mapFace = (px: number, py: number, pw: number, ph: number): [number, number, number, number] => {
+  const mapFace = (
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    flipX = false,
+  ): [number, number, number, number] => {
     const u0 = px / texW;
     const u1 = (px + pw) / texW;
     const v1 = 1 - py / texH;
     const v0 = 1 - (py + ph) / texH;
-    return [u0, v0, u1, v1];
+    return flipX ? [u1, v0, u0, v1] : [u0, v0, u1, v1];
   };
 
-  // Three.js BoxGeometry face order: +X(E), -X(W), +Y(U), -Y(D), +Z(S), -Z(N)
-  const faces = [
-    mapFace(u + d + w, v + d, d, h), // +X
-    mapFace(u, v + d, d, h), // -X
-    mapFace(u + d, v, w, d), // +Y
-    mapFace(u + d + w, v, w, d), // -Y
-    mapFace(u + d + w + d, v + d, w, h), // +Z
-    mapFace(u + d, v + d, w, h), // -Z
-  ];
+  let faces: Array<[number, number, number, number]>;
+  if (Array.isArray(uvSpec)) {
+    const [u, v] = [Number(uvSpec[0]) || 0, Number(uvSpec[1]) || 0];
+    // Three.js BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z
+    // In Bedrock UV unwrap facing -Z (North), +X touches the Left edge of -Z (W: u..u+d),
+    // and -X touches the Right edge of -Z (E: u+d+w..u+d+w+d).
+    const eastRect = mapFace(u + d + w, v + d, d, h, mirror);
+    const westRect = mapFace(u, v + d, d, h, mirror);
+    faces = [
+      mirror ? eastRect : westRect, // +X
+      mirror ? westRect : eastRect, // -X
+      mapFace(u + d, v, w, d, mirror), // +Y
+      mapFace(u + d + w, v, w, d, mirror), // -Y
+      mapFace(u + d + w + d, v + d, w, h, mirror), // +Z
+      mapFace(u + d, v + d, w, h, mirror), // -Z
+    ];
+  } else {
+    const faceRect = (key: string, defW: number, defH: number): [number, number, number, number] => {
+      const f = uvSpec?.[key];
+      if (!f || !Array.isArray(f.uv)) return [0, 0, 0, 0];
+      const fx = Number(f.uv[0]) || 0;
+      const fy = Number(f.uv[1]) || 0;
+      const fw = Number(f.uv_size?.[0] ?? defW);
+      const fh = Number(f.uv_size?.[1] ?? defH);
+      return mapFace(fx, fy, fw, fh, mirror);
+    };
+    faces = [
+      faceRect('west', d, h), // +X
+      faceRect('east', d, h), // -X
+      faceRect('up', w, d), // +Y
+      faceRect('down', w, d), // -Y
+      faceRect('south', w, h), // +Z
+      faceRect('north', w, h), // -Z
+    ];
+  }
 
   const uvAttr = geom.attributes.uv;
   for (let f = 0; f < 6; f++) {
@@ -294,6 +330,8 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
   const [animatePreview, setAnimatePreview] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [iconScenery, setIconScenery] = useState<SceneryTheme>('sky_sunset');
+  const [renderingIcon, setRenderingIcon] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
@@ -415,19 +453,20 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialFilePath, project, geoPaths, selectedGeoPath]);
 
+  const selectedGeoContent =
+    project && !selectedGeoPath.startsWith('virtual:')
+      ? project.files[selectedGeoPath]?.content ?? null
+      : null;
+
   useEffect(() => {
-    if (!project) return;
-    if (selectedGeoPath.startsWith('virtual:')) return;
-    const f = project.files[selectedGeoPath];
-    if (f?.content) {
-      const parsed = parseBedrockGeometry(f.content);
-      if (parsed.model) {
-        setModel(parsed.model);
-        setSelectedBoneIdx(0);
-        setSelectedCubeIdx(0);
-      }
+    if (!selectedGeoContent || selectedGeoPath.startsWith('virtual:')) return;
+    const parsed = parseBedrockGeometry(selectedGeoContent);
+    if (parsed.model) {
+      setModel(parsed.model);
+      setSelectedBoneIdx(0);
+      setSelectedCubeIdx(0);
     }
-  }, [project, selectedGeoPath]);
+  }, [selectedGeoContent, selectedGeoPath]);
 
   useEffect(() => {
     const currentId = project?.id ?? null;
@@ -482,7 +521,8 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     scene.fog = new THREE.Fog(0x0b0e14, 12, 32);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envRenderTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRenderTarget.texture;
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
@@ -652,7 +692,25 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else if (obj.material) {
+            obj.material.dispose();
+          }
+        }
+      });
+      (grid as THREE.GridHelper & { dispose?: () => void }).dispose?.();
+      (axes as THREE.AxesHelper & { dispose?: () => void }).dispose?.();
+      envRenderTarget.dispose();
+      scene.environment = null;
+      scene.clear();
       renderer.dispose();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
       sceneStateRef.current = null;
     };
   }, [lowPerformanceMode]);
@@ -690,18 +748,15 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
 
       const isSpawnEgg =
         selectedGeoPath === VIRTUAL_SPAWN_EGG ||
-        geoEntry.description.identifier === 'geometry.spawn_egg' ||
-        (selectedTexPath !== '' && detectTextureCategory(selectedTexPath) === 'spawn_egg');
+        geoEntry.description.identifier === 'geometry.spawn_egg';
 
       const isFullBlock =
         selectedGeoPath === VIRTUAL_FULL_BLOCK ||
-        geoEntry.description.identifier === 'geometry.full_block' ||
-        (selectedTexPath !== '' && detectTextureCategory(selectedTexPath) === 'block');
+        geoEntry.description.identifier === 'geometry.full_block';
 
       const isItemSprite =
         selectedGeoPath === VIRTUAL_ITEM_SPRITE ||
-        geoEntry.description.identifier === 'geometry.item_sprite' ||
-        (selectedTexPath !== '' && detectTextureCategory(selectedTexPath) === 'item');
+        geoEntry.description.identifier === 'geometry.item_sprite';
 
       isItemOrBlockRef.current = isSpawnEgg || isFullBlock || isItemSprite;
 
@@ -777,8 +832,15 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
         (bone.cubes ?? []).forEach((cube, cIdx) => {
           const [ox, oy, oz] = cube.origin;
           const [sx, sy, sz] = cube.size;
-          const uvArr: [number, number] = Array.isArray(cube.uv) ? cube.uv : [0, 0];
-          const boxGeom = createMinecraftBoxGeometry([sx, sy, sz], uvArr, texW, texH);
+          const uvSpec = Array.isArray(cube.uv) || (cube.uv && typeof cube.uv === 'object') ? cube.uv : [0, 0];
+          const boxGeom = createMinecraftBoxGeometry(
+            [sx, sy, sz],
+            uvSpec as number[] | Record<string, { uv?: number[]; uv_size?: number[] }>,
+            texW,
+            texH,
+            cube.inflate ?? 0,
+            Boolean(cube.mirror),
+          );
           const mesh = new THREE.Mesh(boxGeom, material);
           mesh.castShadow = !state.isSoftwareGl && !lowPerformanceMode;
           mesh.receiveShadow = !state.isSoftwareGl && !lowPerformanceMode;
@@ -1037,6 +1099,70 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
     }
   };
 
+  const handleRenderAsPackIcon = async () => {
+    if (!project) return;
+    setRenderingIcon(true);
+    setStatusMsg(null);
+    try {
+      const subjectType =
+        selectedGeoPath === VIRTUAL_FULL_BLOCK
+          ? 'block'
+          : selectedGeoPath === VIRTUAL_SPAWN_EGG
+            ? 'spawn_egg'
+            : selectedGeoPath === VIRTUAL_ITEM_SPRITE
+              ? 'item'
+              : 'entity';
+      const effectiveTex =
+        selectedTexBase64 ||
+        (subjectType === 'spawn_egg' ? createSpawnEggPngBase64('#10B981', '#0F172A') : undefined);
+      const base64 = await renderShowcasePackIcon({
+        explicitSubject: {
+          subjectType,
+          subjectPath: selectedGeoPath,
+          label: geoEntry?.description.identifier || project.name,
+          geoModel: subjectType === 'entity' ? model : undefined,
+          texturePath: selectedTexPath || undefined,
+          textureBase64: effectiveTex,
+        },
+        preferredScenery: iconScenery,
+        addonName: project.name,
+        prompt: project.description,
+      });
+      if (!base64) {
+        setStatusMsg('Não foi possível renderizar a foto 3D do modelo atual.');
+        return;
+      }
+      const now = Date.now();
+      const hasBp = Object.keys(project.files).some((p) => p.startsWith('behavior_pack/'));
+      const hasRp = Object.keys(project.files).some((p) => p.startsWith('resource_pack/'));
+      if (hasRp || !hasBp) {
+        onSaveFile('resource_pack/pack_icon.png', {
+          path: 'resource_pack/pack_icon.png',
+          kind: 'binary',
+          binaryBase64: base64,
+          mimeType: 'image/png',
+          updatedAt: now,
+          userModified: true,
+        });
+      }
+      if (hasBp) {
+        onSaveFile('behavior_pack/pack_icon.png', {
+          path: 'behavior_pack/pack_icon.png',
+          kind: 'binary',
+          binaryBase64: base64,
+          mimeType: 'image/png',
+          updatedAt: now,
+          userModified: true,
+        });
+      }
+      setStatusMsg('Foto do mod (pack_icon.png) renderizada em 3D com cenário!');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Erro ao renderizar foto 3D do mod.');
+    } finally {
+      setRenderingIcon(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232B3B] pb-4">
@@ -1152,55 +1278,52 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
         <div className="flex flex-col overflow-hidden rounded-lg border border-[#232B3B] bg-[#0B0E14] lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232B3B] bg-[#121722] px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Selecionar modelo 3D ou geometria"
-                value={selectedGeoPath}
-                onChange={(e) => handleSelectModel(e.target.value)}
-                className="max-w-[210px] rounded border border-[#232B3B] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-200"
-              >
-                <optgroup label="✨ Formas Minecraft 3D">
-                  <option value={VIRTUAL_DOLPHIN}>🐬 Golfinho (geometry.friendly_dolphin)</option>
-                  <option value={VIRTUAL_SPAWN_EGG}>🥚 Ovo de Invocação (Spawn Egg 3D)</option>
-                  <option value={VIRTUAL_FULL_BLOCK}>🧱 Bloco (Cubo 16x16x16)</option>
-                  <option value={VIRTUAL_ITEM_SPRITE}>🗡️ Item Voxel 3D</option>
-                </optgroup>
-                {geoPaths.length > 0 && (
-                  <optgroup label="📁 Modelos do Projeto (.geo.json)">
-                    {geoPaths.map((p) => (
-                      <option key={p} value={p}>
-                        {p.split('/').pop()}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
+              <div className="w-[220px]">
+                <CustomSelect
+                  ariaLabel="Selecionar modelo 3D ou geometria"
+                  value={selectedGeoPath}
+                  onChange={(val) => handleSelectModel(val)}
+                  options={[
+                    { value: VIRTUAL_DOLPHIN, label: '🐬 Golfinho', subtitle: 'geometry.friendly_dolphin' },
+                    { value: VIRTUAL_SPAWN_EGG, label: '🥚 Ovo de Invocação', subtitle: 'Spawn Egg 3D' },
+                    { value: VIRTUAL_FULL_BLOCK, label: '🧱 Bloco Cubo', subtitle: '16x16x16' },
+                    { value: VIRTUAL_ITEM_SPRITE, label: '🗡️ Item Voxel 3D', subtitle: 'Sprite 3D' },
+                    ...geoPaths.map((p) => ({
+                      value: p,
+                      label: `📁 ${p.split('/').pop()}`,
+                      subtitle: p,
+                    })),
+                  ]}
+                />
+              </div>
 
               {project && pngPaths.length > 0 && (
-                <select
-                  aria-label="Aplicar textura PNG ao modelo"
-                  value={selectedTexPath}
-                  onChange={(e) => handleSelectTexture(e.target.value)}
-                  className="max-w-[190px] rounded border border-[#232B3B] bg-[#0B0E14] px-2 py-1 font-mono text-xs text-slate-200"
-                >
-                  <option value="">Sem textura (sólido)</option>
-                  {pngPaths.map((p) => {
-                    const cat = detectTextureCategory(p);
-                    const badge =
-                      cat === 'spawn_egg'
-                        ? '🥚 '
-                        : cat === 'block'
-                        ? '🧱 '
-                        : cat === 'item'
-                        ? '🗡️ '
-                        : '🐬 ';
-                    return (
-                      <option key={p} value={p}>
-                        {badge}
-                        {p.replace('resource_pack/textures/', '')}
-                      </option>
-                    );
-                  })}
-                </select>
+                <div className="w-[200px]">
+                  <CustomSelect
+                    ariaLabel="Aplicar textura PNG ao modelo"
+                    value={selectedTexPath}
+                    onChange={(val) => handleSelectTexture(val)}
+                    options={[
+                      { value: '', label: 'Sem textura (sólido)', subtitle: 'Renderização padrão' },
+                      ...pngPaths.map((p) => {
+                        const cat = detectTextureCategory(p);
+                        const badge =
+                          cat === 'spawn_egg'
+                            ? '🥚 '
+                            : cat === 'block'
+                            ? '🧱 '
+                            : cat === 'item'
+                            ? '🗡️ '
+                            : '🐬 ';
+                        return {
+                          value: p,
+                          label: `${badge}${p.replace('resource_pack/textures/', '')}`,
+                          subtitle: cat,
+                        };
+                      }),
+                    ]}
+                  />
+                </div>
               )}
             </div>
 
@@ -1259,13 +1382,46 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
           </div>
 
           <div className="relative h-[360px] w-full sm:h-[440px]">
-            <div ref={mountRef} data-testid="threejs-viewport" className="h-full w-full" />
+            <div ref={mountRef} data-testid="threejs-viewport" className="h-full w-full touch-none" />
             {contextLost && (
               <div className="absolute inset-0 flex items-center justify-center bg-[#0B0E14]/90 text-xs text-amber-300 animate-fade-in">
                 Contexto WebGL perdido temporariamente. Aguardando restauração...
               </div>
             )}
           </div>
+
+          {project && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#232B3B] bg-[#121722] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-400">Cenário da Foto:</span>
+                <div className="w-[195px]">
+                  <CustomSelect
+                    ariaLabel="Escolher cenário da foto 3D do mod"
+                    value={iconScenery}
+                    onChange={(val) => setIconScenery(val as SceneryTheme)}
+                    options={SCENERY_OPTIONS.map((opt) => ({
+                      value: opt.id,
+                      label: opt.label,
+                      subtitle: opt.description,
+                    }))}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRenderAsPackIcon}
+                disabled={renderingIcon}
+                className="flex min-h-[36px] items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                {renderingIcon ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Camera className="h-3.5 w-3.5" />
+                )}
+                <span>{renderingIcon ? 'Renderizando 3D...' : 'Usar como Foto do Mod (3D)'}</span>
+              </button>
+            </div>
+          )}
 
           {showUvModal && (
             <div className="border-t border-[#232B3B] bg-[#121722] p-3 animate-fade-in">

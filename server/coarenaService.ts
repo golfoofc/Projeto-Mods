@@ -1,5 +1,6 @@
 import {
   clearModelCooldown,
+  createRequestAbortScope,
   delayMs,
   extractErrorStatusCode,
   extractOpenAiChoiceResult,
@@ -23,8 +24,13 @@ export const COARENA_MODELS = [
 
 export type CoarenaModelId = (typeof COARENA_MODELS)[number];
 
-export function isCoarenaModel(modelId: string): modelId is CoarenaModelId {
-  return (COARENA_MODELS as readonly string[]).includes(modelId);
+export function isCoarenaModel(modelId: string): boolean {
+  const trimmed = modelId.trim();
+  if (!trimmed) return false;
+  if ((COARENA_MODELS as readonly string[]).includes(trimmed)) {
+    return true;
+  }
+  return Boolean(cachedCoarenaCatalog?.has(trimmed));
 }
 
 export function getCoarenaApiKey(): string {
@@ -186,10 +192,8 @@ async function postCoarenaCompletion(params: {
   maxTokens: number;
   useResponseFormat: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<{ ok: true; data: OpenAiCompatibleResponse } | { ok: false; status: number; errorBody: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
-
   const bodyPayload: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
@@ -199,49 +203,62 @@ async function postCoarenaCompletion(params: {
     bodyPayload.response_format = { type: 'json_object' };
   }
 
-  try {
-    const res = await withCoarenaSlot(() =>
-      fetch(`${COARENA_BASE_URL}/chat/completions`, {
+  return await withCoarenaSlot(async () => {
+    if (params.signal?.aborted) {
+      const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+      cancelErr.name = 'AbortError';
+      cancelErr.statusCode = 499;
+      throw cancelErr;
+    }
+
+    const abortScope = createRequestAbortScope(params.timeoutMs, params.signal);
+    try {
+      const res = await fetch(`${COARENA_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${params.apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(bodyPayload),
-        signal: controller.signal,
-      }),
-    );
+        signal: abortScope.signal,
+      });
 
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      let errorBody = '';
-      try {
-        const jsonErr = (await res.json()) as { error?: { message?: string; code?: string } };
-        errorBody =
-          jsonErr?.error?.code && jsonErr?.error?.message
-            ? `${jsonErr.error.code}: ${jsonErr.error.message}`
-            : jsonErr?.error?.message || JSON.stringify(jsonErr);
-      } catch {
-        errorBody = await res.text();
+      if (!res.ok) {
+        let errorBody = '';
+        try {
+          const jsonErr = (await res.json()) as { error?: { message?: string; code?: string } };
+          errorBody =
+            jsonErr?.error?.code && jsonErr?.error?.message
+              ? `${jsonErr.error.code}: ${jsonErr.error.message}`
+              : jsonErr?.error?.message || JSON.stringify(jsonErr);
+        } catch {
+          errorBody = await res.text();
+        }
+        return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
       }
-      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
-    }
 
-    const data = (await res.json()) as OpenAiCompatibleResponse;
-    return { ok: true, data };
-  } catch (err: unknown) {
-    clearTimeout(timer);
-    const errObj = err as Error & { name?: string };
-    if (errObj?.name === 'AbortError') {
-      const timeoutErr = new Error(
-        `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (Coarena).`,
-      ) as Error & { statusCode?: number };
-      timeoutErr.statusCode = 504;
-      throw timeoutErr;
+      const data = (await res.json()) as OpenAiCompatibleResponse;
+      return { ok: true, data };
+    } catch (err: unknown) {
+      const errObj = err as Error & { name?: string };
+      if (abortScope.wasCancelled()) {
+        const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+        cancelErr.name = 'AbortError';
+        cancelErr.statusCode = 499;
+        throw cancelErr;
+      }
+      if (abortScope.didTimeout() || errObj?.name === 'AbortError') {
+        const timeoutErr = new Error(
+          `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (Coarena).`,
+        ) as Error & { statusCode?: number };
+        timeoutErr.statusCode = 504;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      abortScope.cleanup();
     }
-    throw err;
-  }
+  });
 }
 
 export async function callCoarenaChatCompletion(params: {
@@ -251,6 +268,7 @@ export async function callCoarenaChatCompletion(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<string> {
   const apiKey = getCoarenaApiKey();
   if (!apiKey) {
@@ -289,9 +307,10 @@ export async function callCoarenaChatCompletion(params: {
         maxTokens: attemptMaxTokens,
         useResponseFormat,
         timeoutMs,
+        signal: params.signal,
       });
     } catch (err) {
-      if (isTransientNetworkError(err)) {
+      if (!params.signal?.aborted && isTransientNetworkError(err)) {
         await delayMs(750);
         return await postCoarenaCompletion({
           apiKey,
@@ -300,6 +319,7 @@ export async function callCoarenaChatCompletion(params: {
           maxTokens: attemptMaxTokens,
           useResponseFormat,
           timeoutMs,
+          signal: params.signal,
         });
       }
       throw err;
@@ -365,6 +385,7 @@ export async function generateCoarenaJson<T>(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   const rawText = await callCoarenaChatCompletion(params);
   return safeParseModelJson<T>(rawText);

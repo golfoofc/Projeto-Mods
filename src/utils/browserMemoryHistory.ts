@@ -1,7 +1,7 @@
-import type { AddonProject, BrowserCreationHistoryEntry, ProjectFile } from '../types/addon';
-import { validateProject } from './bedrockValidator';
-import { slugifyIdentifier } from './pathUtils';
-import { generateUuid } from './uuid';
+import type { AddonProject, BrowserCreationHistoryEntry, ProjectFile } from '../types/addon.ts';
+import { validateProject } from './bedrockValidator.ts';
+import { slugifyIdentifier } from './pathUtils.ts';
+import { generateUuid } from './uuid.ts';
 
 export const MAX_MEMORY_HISTORY_ENTRIES = 30;
 const SESSION_STORAGE_KEY = 'bedrock_studio_browser_memory_history_v1';

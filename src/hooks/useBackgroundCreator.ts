@@ -10,7 +10,9 @@ import type {
   ProjectFile,
 } from '../types/addon';
 import { postAiJob } from '../utils/apiClient';
+import { isPlaceholderProjectName, repairAndLinkAddonFiles } from '../utils/bedrockAddonRepair';
 import { validateProject } from '../utils/bedrockValidator';
+import { renderShowcasePackIcon } from '../utils/packIconRenderer';
 import {
   addBrowserMemoryHistoryEntry,
   clearBrowserMemoryHistory,
@@ -51,7 +53,12 @@ interface UseBackgroundCreatorParams {
     projectId: string,
     files: Record<string, ProjectFile>,
     snapshotLabel: string,
-    addonMeta?: { name?: string; description?: string; namespace?: string },
+    addonMeta?: {
+      name?: string;
+      description?: string;
+      namespace?: string;
+      replaceExistingFiles?: boolean;
+    },
   ) => void;
 }
 
@@ -141,6 +148,9 @@ export function useBackgroundCreator({
       count++;
     }
     if (count === 0) return false;
+    const targetProj = getProjectById(jobState.projectId);
+    const shouldReplaceStarter =
+      jobState.mode === 'complete' && isPlaceholderProjectName(targetProj?.name);
     applyFilesToProjectById(
       jobState.projectId,
       targetFiles,
@@ -149,6 +159,8 @@ export function useBackgroundCreator({
         ? {
             name: jobState.plan.addonName,
             description: jobState.plan.summary,
+            namespace: jobState.plan.namespace,
+            replaceExistingFiles: shouldReplaceStarter,
           }
         : undefined,
     );
@@ -162,7 +174,7 @@ export function useBackgroundCreator({
       );
     }
     return true;
-  }, [applyFilesToProjectById, jobState.candidates, jobState.jobId, jobState.plan, jobState.projectId, jobState.projectName]);
+  }, [applyFilesToProjectById, getProjectById, jobState.candidates, jobState.jobId, jobState.mode, jobState.plan, jobState.projectId, jobState.projectName]);
 
   const startBackgroundGeneration = useCallback(
     async (params: {
@@ -185,6 +197,11 @@ export function useBackgroundCreator({
       abortRef.current?.abort();
 
       const targetProj = ensureActiveProject();
+      const isStarterPlaceholder = isPlaceholderProjectName(targetProj.name);
+      const isStarterComplete = params.mode === 'complete' && isStarterPlaceholder;
+      const sanitizedTargetName = isStarterPlaceholder ? 'Novo Add-on IA' : targetProj.name;
+      const sanitizedTargetNamespace =
+        targetProj.namespace === 'guardiao_inicial' ? 'studio_addon' : targetProj.namespace;
       const jobId = generateUuid();
       const startedAt = Date.now();
       const controller = new AbortController();
@@ -227,7 +244,7 @@ export function useBackgroundCreator({
       setJobState({
         jobId,
         projectId: targetProj.id,
-        projectName: targetProj.name,
+        projectName: params.resumeFromPlan?.addonName || sanitizedTargetName,
         prompt: cleanPrompt,
         mode: params.mode,
         textureMode: params.textureMode,
@@ -249,8 +266,8 @@ export function useBackgroundCreator({
         addBrowserMemoryHistoryEntry({
           id: jobId,
           projectId: targetProj.id,
-          projectName: params.resumeFromPlan?.addonName || targetProj.name,
-          namespace: params.resumeFromPlan?.namespace || targetProj.namespace,
+          projectName: params.resumeFromPlan?.addonName || sanitizedTargetName,
+          namespace: params.resumeFromPlan?.namespace || sanitizedTargetNamespace,
           targetVersion: targetProj.targetMinecraftVersion,
           prompt: cleanPrompt || params.resumeFromPlan?.summary || 'Criação de Add-on',
           mode: params.mode,
@@ -277,7 +294,7 @@ export function useBackgroundCreator({
         const latestProj = getProjectById(targetProj.id) ?? targetProj;
         const normPath = normalizeProjectPath(c.path);
         const existing = latestProj.files[normPath];
-        const conflict = Boolean(existing?.userModified);
+        const conflict = isStarterComplete ? false : Boolean(existing?.userModified);
         const idx = collected.findIndex((x) => x.path === normPath);
         const entry: GeneratedCandidate = {
           ...c,
@@ -300,11 +317,11 @@ export function useBackgroundCreator({
             'plan',
             {
               prompt: cleanPrompt,
-              projectName: targetProj.name,
-              namespace: targetProj.namespace,
+              projectName: isStarterPlaceholder ? '' : targetProj.name,
+              namespace: sanitizedTargetNamespace,
               targetVersion: targetProj.targetMinecraftVersion,
               mode: params.mode,
-              existingFiles: Object.keys(targetProj.files),
+              existingFiles: isStarterComplete ? [] : Object.keys(targetProj.files),
               modelId: activeModel,
               allowFallback,
             },
@@ -338,9 +355,15 @@ export function useBackgroundCreator({
         // Stage 2: Modeling Agent
         updateStep('model', { status: 'running' });
         let generatedBones: unknown[] | undefined;
+        let generatedTextureWidth: number | undefined;
         if (currentPlan.modelToGenerate) {
           const modelData = await postAiJob<{
-            geometry: { 'minecraft:geometry'?: Array<{ bones?: unknown[] }> };
+            geometry: {
+              'minecraft:geometry'?: Array<{
+                description?: { texture_width?: number; texture_height?: number };
+                bones?: unknown[];
+              }>;
+            };
             modelUsed?: string;
           }>(
             'generate-model',
@@ -354,7 +377,9 @@ export function useBackgroundCreator({
             },
             controller.signal,
           );
-          generatedBones = modelData.geometry?.['minecraft:geometry']?.[0]?.bones;
+          const geoEntry = modelData.geometry?.['minecraft:geometry']?.[0];
+          generatedBones = geoEntry?.bones;
+          generatedTextureWidth = geoEntry?.description?.texture_width ?? 64;
           addCandidate({
             path: currentPlan.modelToGenerate.path,
             kind: 'text',
@@ -379,6 +404,7 @@ export function useBackgroundCreator({
               size: tex.size,
               mode: params.textureMode,
               bones: tex.category === 'entity' ? generatedBones : undefined,
+              textureWidth: tex.category === 'entity' ? generatedTextureWidth : undefined,
               modelId: activeModel,
               allowFallback,
             },
@@ -409,6 +435,18 @@ export function useBackgroundCreator({
           devBatches.push(allDevSpecs.slice(i, i + DEV_BATCH_SIZE));
         }
 
+        const existingProjSnapshot = getProjectById(targetProj.id) ?? targetProj;
+        const existingTextFilesList = isStarterComplete
+          ? []
+          : Object.values(existingProjSnapshot.files)
+              .filter((f) => f.kind === 'text' && typeof f.content === 'string')
+              .map((f) => ({ path: f.path, content: f.content ?? '' }));
+        const existingBinaryPathsList = isStarterComplete
+          ? []
+          : Object.values(existingProjSnapshot.files)
+              .filter((f) => f.kind === 'binary')
+              .map((f) => f.path);
+
         let generatedDevCount = 0;
         const runDevBatch = async (
           batch: typeof allDevSpecs,
@@ -422,6 +460,16 @@ export function useBackgroundCreator({
           });
 
           try {
+            const contextTextFiles = collected
+              .filter((c) => c.kind === 'text' && typeof c.content === 'string')
+              .map((c) => ({ path: c.path, content: c.content ?? '' }));
+            const currentBinaryPaths = Array.from(
+              new Set([
+                ...existingBinaryPathsList,
+                ...collected.filter((c) => c.kind === 'binary').map((c) => c.path),
+              ]),
+            );
+
             const devData = await postAiJob<{
               files?: Array<{ path: string; content: string; explanation?: string }>;
               modelUsed?: string;
@@ -431,6 +479,9 @@ export function useBackgroundCreator({
                 prompt: cleanPrompt || currentPlan.summary,
                 plan: currentPlan,
                 targetFiles: batch,
+                existingFiles: existingTextFilesList,
+                contextFiles: contextTextFiles,
+                binaryPaths: currentBinaryPaths,
                 modelId: activeModel,
                 allowFallback,
               },
@@ -495,15 +546,107 @@ export function useBackgroundCreator({
           await runDevBatch(devBatches[idx], `Lote ${idx + 1}/${devBatches.length}`);
         }
 
+        // Cross-pack consistency repair pass across all generated text files + existing project files
+        const currentProjForRepair = getProjectById(targetProj.id) ?? targetProj;
+        const repairedTextCandidates = repairAndLinkAddonFiles({
+          files: collected
+            .filter((c) => c.kind === 'text')
+            .map((c) => ({ path: c.path, content: c.content ?? '', explanation: c.explanation })),
+          existingFiles: isStarterComplete
+            ? []
+            : Object.values(currentProjForRepair.files)
+                .filter((f) => f.kind === 'text' && typeof f.content === 'string')
+                .map((f) => ({ path: f.path, content: f.content ?? '' })),
+          binaryPaths: Array.from(
+            new Set([
+              ...(isStarterComplete
+                ? []
+                : Object.values(currentProjForRepair.files)
+                    .filter((f) => f.kind === 'binary')
+                    .map((f) => f.path)),
+              ...collected.filter((c) => c.kind === 'binary').map((c) => c.path),
+            ]),
+          ),
+          addonName: currentPlan.addonName || sanitizedTargetName,
+          description: currentPlan.summary,
+          namespace: currentPlan.namespace || sanitizedTargetNamespace,
+          targetVersion: currentPlan.minecraftVersion || currentProjForRepair.targetMinecraftVersion,
+        });
+        for (const repaired of repairedTextCandidates) {
+          addCandidate({
+            path: repaired.path,
+            kind: 'text',
+            content: repaired.content,
+            explanation: repaired.explanation || 'Arquivo verificado e sincronizado.',
+          });
+        }
+
+        // Renderizar foto 3D do destaque do mod com cenário temático para pack_icon.png
+        updateStep('dev', {
+          status: 'running',
+          detail: 'Renderizando foto 3D do destaque do mod com cenário temático...',
+        });
+        const filesMapForShowcase: Record<string, ProjectFile> = isStarterComplete
+          ? {}
+          : { ...currentProjForRepair.files };
+        const showcaseTs = Date.now();
+        for (const c of collected) {
+          filesMapForShowcase[c.path] = {
+            path: c.path,
+            kind: c.kind,
+            content: c.content,
+            binaryBase64: c.binaryBase64,
+            mimeType: inferMimeType(c.path),
+            updatedAt: showcaseTs,
+            userModified: false,
+          };
+        }
+        const renderedIconBase64 = await renderShowcasePackIcon({
+          filesMap: filesMapForShowcase,
+          preferredSubjectPath: currentPlan.showcase?.subjectPath,
+          preferredScenery: currentPlan.showcase?.scenery,
+          addonName: currentPlan.addonName,
+          prompt: cleanPrompt || currentPlan.summary,
+        });
+        if (renderedIconBase64) {
+          const showcaseReason =
+            currentPlan.showcase?.reason ||
+            'Renderização 3D do destaque do mod com cenário temático.';
+          const hasBpContent = Object.keys(filesMapForShowcase).some((p) =>
+            p.startsWith('behavior_pack/'),
+          );
+          const hasRpContent = Object.keys(filesMapForShowcase).some((p) =>
+            p.startsWith('resource_pack/'),
+          );
+          if (hasRpContent || !hasBpContent) {
+            addCandidate({
+              path: 'resource_pack/pack_icon.png',
+              kind: 'binary',
+              binaryBase64: renderedIconBase64,
+              explanation: showcaseReason,
+            });
+          }
+          if (hasBpContent) {
+            addCandidate({
+              path: 'behavior_pack/pack_icon.png',
+              kind: 'binary',
+              binaryBase64: renderedIconBase64,
+              explanation: showcaseReason,
+            });
+          }
+        }
+
         updateStep('dev', {
           status: 'done',
-          detail: `${allDevSpecs.length} arquivos de código/definição (${resolvedModelUsed}).`,
+          detail: `${repairedTextCandidates.length} arquivos de código/definição (${resolvedModelUsed}).`,
         });
 
         // Stage 5: Validator & Optimizer Agent
         updateStep('val', { status: 'running' });
         const latestProj = getProjectById(targetProj.id) ?? targetProj;
-        const simulatedFiles: Record<string, ProjectFile> = { ...latestProj.files };
+        const simulatedFiles: Record<string, ProjectFile> = isStarterComplete
+          ? {}
+          : { ...latestProj.files };
         const generatedRecord: Record<string, ProjectFile> = {};
         const now = Date.now();
         for (const c of collected) {
@@ -519,7 +662,12 @@ export function useBackgroundCreator({
           simulatedFiles[c.path] = pf;
           generatedRecord[c.path] = pf;
         }
-        const detResult = validateProject({ ...latestProj, files: simulatedFiles });
+        const detResult = validateProject({
+          ...latestProj,
+          name: currentPlan.addonName || latestProj.name,
+          namespace: currentPlan.namespace || latestProj.namespace,
+          files: simulatedFiles,
+        });
 
         const valData = await postAiJob<{
           summary: string;
@@ -528,7 +676,7 @@ export function useBackgroundCreator({
         }>(
           'validate-optimize',
           {
-            projectName: currentPlan.addonName || latestProj.name,
+            projectName: currentPlan.addonName || sanitizedTargetName,
             targetVersion: latestProj.targetMinecraftVersion,
             filesSummary: collected
               .filter((c) => c.kind === 'text')
@@ -571,10 +719,12 @@ export function useBackgroundCreator({
             applyFilesToProjectById(
               targetProj.id,
               filesToApply,
-              `Geração IA: ${currentPlan.addonName || targetProj.name}`,
+              `Geração IA: ${currentPlan.addonName || sanitizedTargetName}`,
               {
                 name: currentPlan.addonName,
                 description: currentPlan.summary,
+                namespace: currentPlan.namespace,
+                replaceExistingFiles: isStarterComplete,
               },
             );
             appliedMsg = `${applyCount} arquivo(s) aplicados automaticamente ao projeto (backup salvo no histórico).`;

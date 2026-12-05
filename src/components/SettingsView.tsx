@@ -13,7 +13,9 @@ import {
 } from 'lucide-react';
 import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase';
 import type { AppSettings } from '../types/addon';
+import { isByokPersistentEncryptionSupported } from '../utils/storage';
 import { DolphinIcon } from './DolphinIcon';
+import { CustomSelect } from './common/CustomSelect';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -227,6 +229,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             )}
 
+            {!isByokPersistentEncryptionSupported() && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-200"
+              >
+                Criptografia persistente (WebCrypto AES-GCM / IndexedDB) indisponível neste navegador ou contexto. Por segurança, sua chave própria permanece apenas na memória desta aba e precisará ser reinserida se você recarregar a página.
+              </div>
+            )}
+
             {!customApiKey.trim() && (
               <p className="text-[11px] text-amber-300">
                 Cole sua chave OpenRouter acima para ativá-la imediatamente, ou clique ao lado para continuar com a API do Mods Golfo e dar prejuízos.
@@ -235,28 +246,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {apiMode === 'custom_openrouter' && (
               <div className="pt-1">
-                <label htmlFor="custom-or-model" className="block text-xs font-semibold text-slate-200">
+                <label className="block text-xs font-semibold text-slate-200 mb-1.5">
                   Modelo preferido na OpenRouter
                 </label>
-                <select
-                  id="custom-or-model"
+                <CustomSelect
+                  ariaLabel="Modelo preferido na OpenRouter"
                   value={isCustomModelPreset ? customOpenRouterModel : '__custom__'}
-                  onChange={(e) => {
-                    if (e.target.value === '__custom__') {
+                  onChange={(val) => {
+                    if (val === '__custom__') {
                       update({ customOpenRouterModel: 'google/gemini-2.5-pro' });
                     } else {
-                      update({ customOpenRouterModel: e.target.value });
+                      update({ customOpenRouterModel: val });
                     }
                   }}
-                  className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#121722] px-3 py-2 font-mono text-xs text-slate-100"
-                >
-                  {OPENROUTER_POPULAR_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label} ({m.id})
-                    </option>
-                  ))}
-                  <option value="__custom__">Digitar outro ID de modelo OpenRouter...</option>
-                </select>
+                  options={[
+                    ...OPENROUTER_POPULAR_MODELS.map((m) => ({ value: m.id, label: `${m.label} (${m.id})` })),
+                    { value: '__custom__', label: 'Digitar outro ID de modelo OpenRouter...' },
+                  ]}
+                  className="w-full"
+                />
 
                 {!isCustomModelPreset && (
                   <input
@@ -297,47 +305,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <section className="space-y-4 rounded-xl border border-[#232B3B] bg-[#121722] p-5 animate-slide-up">
         <div>
-          <label htmlFor="set-mc-ver" className="block text-xs font-semibold text-slate-200">
+          <label className="block text-xs font-semibold text-slate-200 mb-1">
             Versão alvo padrão do Minecraft Bedrock
           </label>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-slate-400 mb-2">
             Define o min_engine_version e format_version padrão ao criar novos projetos.
           </p>
-          <select
-            id="set-mc-ver"
+          <CustomSelect
+            ariaLabel="Versão alvo padrão do Minecraft Bedrock"
             value={showCustomInput ? '__custom__' : settings.targetMinecraftVersion}
-            onChange={(e) => {
-              if (e.target.value === '__custom__') {
+            onChange={(val) => {
+              if (val === '__custom__') {
                 setShowCustomInput(true);
                 if (!settings.targetMinecraftVersion.startsWith('1.26')) {
                   update({ targetMinecraftVersion: '1.26.0' });
                 }
               } else {
                 setShowCustomInput(false);
-                update({ targetMinecraftVersion: e.target.value });
+                update({ targetMinecraftVersion: val });
               }
             }}
-            className="mt-2 w-full max-w-xs rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-2 font-mono text-xs text-slate-100"
-          >
-            {BEDROCK_COMPATIBILITY_REGISTRY.availableMinecraftTargets.map((v) => {
-              let label = v;
-              if (v === '1.26.20') label = `${v} (Confirmada Oficial - Microsoft Creator 2026)`;
-              else if (v === '1.21.130') label = `${v} (Confirmada - Mounts of Mayhem)`;
-              else if (v === '1.21.120') label = `${v} (Confirmada Estável)`;
-              else if (v === '1.21.100') label = `${v} (Confirmada - Game Drop)`;
-              else if (v === '1.21.60') label = `${v} (Confirmada - Spring to Life)`;
-              else if (v === '1.21.0') label = `${v} (Confirmada - Tricky Trials)`;
-              else if (v === '1.20.80') label = `${v} (Confirmada - Armored Paws)`;
-              else label = `${v} (Confirmada Estável)`;
+            options={[
+              ...BEDROCK_COMPATIBILITY_REGISTRY.availableMinecraftTargets.map((v) => {
+                let label = v;
+                if (v === '1.26.20') label = `${v} (Confirmada Oficial - Microsoft Creator 2026)`;
+                else if (v === '1.21.130') label = `${v} (Confirmada - Mounts of Mayhem)`;
+                else if (v === '1.21.120') label = `${v} (Confirmada Estável)`;
+                else if (v === '1.21.100') label = `${v} (Confirmada - Game Drop)`;
+                else if (v === '1.21.60') label = `${v} (Confirmada - Spring to Life)`;
+                else if (v === '1.21.0') label = `${v} (Confirmada - Tricky Trials)`;
+                else if (v === '1.20.80') label = `${v} (Confirmada - Armored Paws)`;
+                else label = `${v} (Confirmada Estável)`;
 
-              return (
-                <option key={v} value={v}>
-                  {label}
-                </option>
-              );
-            })}
-            <option value="__custom__">Outra versão confirmada / personalizada...</option>
-          </select>
+                return { value: v, label };
+              }),
+              { value: '__custom__', label: 'Outra versão confirmada / personalizada...' },
+            ]}
+            className="w-full max-w-xs"
+          />
 
           {showCustomInput && (
             <div className="mt-2 max-w-xs animate-fade-in">
@@ -373,16 +378,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <div className="text-xs font-semibold text-slate-200">Intervalo de salvamento automático</div>
           </div>
-          <select
-            aria-label="Intervalo de salvamento automático"
-            value={settings.autosaveIntervalMs}
-            onChange={(e) => update({ autosaveIntervalMs: Number(e.target.value) })}
-            className="rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-1.5 font-mono text-xs text-slate-100"
-          >
-            <option value={1500}>1.5 s</option>
-            <option value={2500}>2.5 s</option>
-            <option value={5000}>5.0 s</option>
-          </select>
+          <div className="w-36">
+            <CustomSelect
+              ariaLabel="Intervalo de salvamento automático"
+              value={settings.autosaveIntervalMs}
+              onChange={(val) => update({ autosaveIntervalMs: Number(val) })}
+              options={[
+                { value: 1500, label: '1.5 s' },
+                { value: 2500, label: '2.5 s' },
+                { value: 5000, label: '5.0 s' },
+              ]}
+            />
+          </div>
         </div>
 
         <div className="border-t border-[#232B3B] pt-4 flex items-center justify-between gap-4">
@@ -425,18 +432,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <div className="text-xs font-semibold text-slate-200">Tamanho da fonte no Laboratório de Código</div>
           </div>
-          <select
-            aria-label="Tamanho da fonte do editor"
-            value={settings.editorFontSize}
-            onChange={(e) => update({ editorFontSize: Number(e.target.value) })}
-            className="rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-1.5 font-mono text-xs text-slate-100"
-          >
-            {[12, 13, 14, 16].map((sz) => (
-              <option key={sz} value={sz}>
-                {sz} px
-              </option>
-            ))}
-          </select>
+          <div className="w-32">
+            <CustomSelect
+              ariaLabel="Tamanho da fonte do editor"
+              value={settings.editorFontSize}
+              onChange={(val) => update({ editorFontSize: Number(val) })}
+              options={[12, 13, 14, 16].map((sz) => ({ value: sz, label: `${sz} px` }))}
+            />
+          </div>
         </div>
       </section>
 

@@ -6,8 +6,8 @@ import {
   deduceDestinationPath,
   convertAttachmentToProjectFile,
   buildAttachmentsContextPrompt,
-} from './fileAttachment';
-import type { AttachedFile } from '../types/addon';
+} from './fileAttachment.ts';
+import type { AttachedFile } from '../types/addon.ts';
 
 test('formatAttachmentSize: formata bytes, kilobytes e megabytes corretamente', () => {
   assert.equal(formatAttachmentSize(500), '500 B');

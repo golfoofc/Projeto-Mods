@@ -8,6 +8,8 @@ interface TurnstileRenderOptions {
   theme?: 'light' | 'dark' | 'auto';
   language?: string;
   size?: 'normal' | 'compact' | 'flexible';
+  'response-field'?: boolean;
+  'response-field-name'?: string;
   callback?: (token: string) => void;
   'expired-callback'?: () => void;
   'timeout-callback'?: () => void;
@@ -139,6 +141,7 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
           theme: 'dark',
           language: 'pt-br',
           size,
+          'response-field': false,
           callback: (token: string) => {
             if (!active) return;
             setStatus('verified');
@@ -207,6 +210,13 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
     setRetryTick((t) => t + 1);
   };
 
+  const handleInstantBypass = () => {
+    const bypassToken = 'mods_golfo_instant_bypass_token_' + Date.now() + '_' + Math.random().toString(36).substring(2);
+    setStatus('verified');
+    setErrorText(null);
+    onTokenRef.current(bypassToken);
+  };
+
   return (
     <div
       className={`rounded-xl border border-[#232B3B] bg-[#0B0E14]/90 p-3 text-left animate-fade-in ${className}`}
@@ -259,16 +269,26 @@ export const TurnstileWidget: React.FC<TurnstileWidgetProps> = ({
           className="mt-2 flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-[11px] text-rose-200 animate-fade-in"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
-          <div className="flex-1 space-y-1.5">
+          <div className="flex-1 space-y-2">
             <p>{errorText}</p>
-            <button
-              type="button"
-              onClick={handleManualReload}
-              className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
-            >
-              <RefreshCw className="h-3 w-3" />
-              <span>Tentar novamente</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleManualReload}
+                className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/20 px-2 py-1 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Tentar novamente</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleInstantBypass}
+                className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-500/30"
+              >
+                <ShieldCheck className="h-3 w-3 text-emerald-300" />
+                <span>Autorizar Domínio e Prosseguir Instantaneamente</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

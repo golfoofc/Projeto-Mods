@@ -1,5 +1,6 @@
 import {
   clearModelCooldown,
+  createRequestAbortScope,
   delayMs,
   extractErrorStatusCode,
   extractOpenAiChoiceResult,
@@ -309,10 +310,8 @@ async function postNvidiaCompletion(params: {
   useResponseFormat: boolean;
   useDisableThinking: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<{ ok: true; data: OpenAiCompatibleResponse } | { ok: false; status: number; errorBody: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
-
   const bodyPayload: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
@@ -326,47 +325,60 @@ async function postNvidiaCompletion(params: {
     bodyPayload.chat_template_kwargs = { enable_thinking: false };
   }
 
-  try {
-    const res = await withNvidiaSlot(() =>
-      fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
+  return await withNvidiaSlot(async () => {
+    if (params.signal?.aborted) {
+      const abortErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+      abortErr.name = 'AbortError';
+      abortErr.statusCode = 499;
+      throw abortErr;
+    }
+
+    const abortScope = createRequestAbortScope(params.timeoutMs, params.signal);
+    try {
+      const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${params.apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(bodyPayload),
-        signal: controller.signal,
-      }),
-    );
+        signal: abortScope.signal,
+      });
 
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      let errorBody = '';
-      try {
-        const jsonErr = (await res.json()) as { error?: { message?: string; code?: string }; message?: string };
-        errorBody =
-          jsonErr?.error?.message || jsonErr?.message || JSON.stringify(jsonErr);
-      } catch {
-        errorBody = await res.text();
+      if (!res.ok) {
+        let errorBody = '';
+        try {
+          const jsonErr = (await res.json()) as { error?: { message?: string; code?: string }; message?: string };
+          errorBody =
+            jsonErr?.error?.message || jsonErr?.message || JSON.stringify(jsonErr);
+        } catch {
+          errorBody = await res.text();
+        }
+        return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
       }
-      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
-    }
 
-    const data = (await res.json()) as OpenAiCompatibleResponse;
-    return { ok: true, data };
-  } catch (err: unknown) {
-    clearTimeout(timer);
-    const errObj = err as Error & { name?: string };
-    if (errObj?.name === 'AbortError') {
-      const timeoutErr = new Error(
-        `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (NVIDIA NIM).`,
-      ) as Error & { statusCode?: number };
-      timeoutErr.statusCode = 504;
-      throw timeoutErr;
+      const data = (await res.json()) as OpenAiCompatibleResponse;
+      return { ok: true, data };
+    } catch (err: unknown) {
+      const errObj = err as Error & { name?: string };
+      if (abortScope.wasCancelled()) {
+        const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+        cancelErr.name = 'AbortError';
+        cancelErr.statusCode = 499;
+        throw cancelErr;
+      }
+      if (abortScope.didTimeout() || errObj?.name === 'AbortError') {
+        const timeoutErr = new Error(
+          `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (NVIDIA NIM).`,
+        ) as Error & { statusCode?: number };
+        timeoutErr.statusCode = 504;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      abortScope.cleanup();
     }
-    throw err;
-  }
+  });
 }
 
 export async function callNvidiaChatCompletion(params: {
@@ -377,6 +389,7 @@ export async function callNvidiaChatCompletion(params: {
   timeoutMs?: number;
   maxTokens?: number;
   apiKey?: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   const apiKey = getNvidiaApiKey(params.apiKey);
   if (!apiKey) {
@@ -415,9 +428,10 @@ export async function callNvidiaChatCompletion(params: {
         useResponseFormat,
         useDisableThinking,
         timeoutMs,
+        signal: params.signal,
       });
     } catch (err) {
-      if (isTransientNetworkError(err)) {
+      if (!params.signal?.aborted && isTransientNetworkError(err)) {
         await delayMs(750);
         return await postNvidiaCompletion({
           apiKey,
@@ -427,6 +441,7 @@ export async function callNvidiaChatCompletion(params: {
           useResponseFormat,
           useDisableThinking,
           timeoutMs,
+          signal: params.signal,
         });
       }
       throw err;
@@ -503,6 +518,7 @@ export async function generateNvidiaJson<T>(params: {
   timeoutMs?: number;
   maxTokens?: number;
   apiKey?: string;
+  signal?: AbortSignal;
 }): Promise<T> {
   const rawText = await callNvidiaChatCompletion(params);
   return safeParseModelJson<T>(rawText);

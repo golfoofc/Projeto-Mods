@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, LogOut, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { formatFriendlyFirebaseError } from '../services/firebase.ts';
 import { LegalTermsModal } from './LegalTermsModal.tsx';
 import { DolphinIcon } from './DolphinIcon.tsx';
 import { TurnstileWidget } from './TurnstileWidget.tsx';
+import { CustomSelect } from './common/CustomSelect';
 
 const DISCOVERY_OPTIONS = [
   'Vídeos no YouTube / Tutoriais',
@@ -14,17 +15,64 @@ const DISCOVERY_OPTIONS = [
   'Outro',
 ];
 
+const DRAFT_KEY = 'mods_golfo_onboarding_draft';
+
+interface OnboardingDraft {
+  fullName?: string;
+  age?: string;
+  nickname?: string;
+  appGoal?: string;
+  discoverySource?: string;
+  agreed?: boolean;
+}
+
+function loadOnboardingDraft(): OnboardingDraft {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    if (raw) return JSON.parse(raw) as OnboardingDraft;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveOnboardingDraft(partial: OnboardingDraft) {
+  try {
+    const current = loadOnboardingDraft();
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...current, ...partial }));
+  } catch {
+    // ignore
+  }
+}
+
+function clearOnboardingDraft() {
+  try {
+    sessionStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export const OnboardingModal: React.FC = () => {
   const { user, needsOnboarding, submitOnboarding, signOut } = useAuth();
-  const [fullName, setFullName] = useState(user?.displayName || '');
-  const [age, setAge] = useState<string>('');
-  const [nickname, setNickname] = useState(user?.displayName?.split(' ')[0] || '');
-  const [appGoal, setAppGoal] = useState('');
-  const [discoverySource, setDiscoverySource] = useState(DISCOVERY_OPTIONS[0]);
-  const [agreed, setAgreed] = useState(false);
+  const initialDraft = useRef(loadOnboardingDraft()).current;
+
+  const [fullName, setFullName] = useState<string>(
+    () => initialDraft.fullName ?? user?.displayName ?? '',
+  );
+  const [age, setAge] = useState<string>(() => initialDraft.age ?? '');
+  const [nickname, setNickname] = useState<string>(
+    () => initialDraft.nickname ?? user?.displayName?.split(' ')[0] ?? '',
+  );
+  const [appGoal, setAppGoal] = useState<string>(() => initialDraft.appGoal ?? '');
+  const [discoverySource, setDiscoverySource] = useState<string>(
+    () => initialDraft.discoverySource ?? DISCOVERY_OPTIONS[0],
+  );
+  const [agreed, setAgreed] = useState<boolean>(() => initialDraft.agreed ?? false);
   const [readyOption, setReadyOption] = useState('SIM!!!');
 
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [signingOut, setSigningOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | null>(null);
@@ -32,16 +80,22 @@ export const OnboardingModal: React.FC = () => {
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   useEffect(() => {
-    if (user?.displayName) {
-      setFullName((prev) => prev || user.displayName || '');
-      setNickname((prev) => prev || user.displayName?.split(' ')[0] || '');
+    if (user?.displayName && !fullName) {
+      setFullName(user.displayName);
+      saveOnboardingDraft({ fullName: user.displayName });
     }
-  }, [user?.displayName]);
+    if (user?.displayName && !nickname) {
+      const defaultNick = user.displayName.split(' ')[0] || '';
+      setNickname(defaultNick);
+      saveOnboardingDraft({ nickname: defaultNick });
+    }
+  }, [user?.displayName, fullName, nickname]);
 
   if (!needsOnboarding) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
+    if (submittingRef.current) return;
+
     if (!agreed) {
       setErrorMsg('Você precisa concordar com os Termos e Condições e a Política de Privacidade para continuar.');
       return;
@@ -76,6 +130,7 @@ export const OnboardingModal: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setErrorMsg(null);
 
@@ -90,6 +145,14 @@ export const OnboardingModal: React.FC = () => {
         acceptedPrivacy: true,
         turnstileToken,
       });
+      clearOnboardingDraft();
+      if (user?.uid) {
+        try {
+          window.localStorage.setItem(`mods_golfo_onboarding_${user.uid}`, 'true');
+        } catch {
+          // ignore storage error
+        }
+      }
     } catch (err) {
       setErrorMsg(
         formatFriendlyFirebaseError(err, 'Falha ao salvar dados de cadastro. Tente novamente.'),
@@ -97,6 +160,7 @@ export const OnboardingModal: React.FC = () => {
       setTurnstileToken(null);
       setTurnstileResetKey((k) => k + 1);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -143,7 +207,15 @@ export const OnboardingModal: React.FC = () => {
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="my-3 flex-1 overflow-y-auto pr-2 space-y-4 text-xs">
+          <div
+            className="my-3 flex-1 overflow-y-auto pr-2 space-y-4 text-xs"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA') {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+          >
             {/* Termos e Condições */}
             <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-2">
               <div className="font-semibold text-sky-200">Termos e Condições & Privacidade</div>
@@ -170,7 +242,11 @@ export const OnboardingModal: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={agreed}
-                  onChange={(e) => setAgreed(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAgreed(checked);
+                    saveOnboardingDraft({ agreed: checked });
+                  }}
                   className="mt-0.5 h-4 w-4 rounded border-[#232B3B] bg-[#0B0E14] accent-sky-500 shrink-0"
                 />
                 <span className="text-slate-200 font-medium leading-tight">
@@ -191,7 +267,11 @@ export const OnboardingModal: React.FC = () => {
                 minLength={2}
                 maxLength={100}
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFullName(val);
+                  saveOnboardingDraft({ fullName: val });
+                }}
                 placeholder="Ex: Carlos Eduardo Silva"
                 className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
               />
@@ -211,7 +291,11 @@ export const OnboardingModal: React.FC = () => {
                   step={1}
                   required
                   value={age}
-                  onChange={(e) => setAge(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAge(val);
+                    saveOnboardingDraft({ age: val });
+                  }}
                   placeholder="Ex: 18"
                   className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
                 />
@@ -229,7 +313,11 @@ export const OnboardingModal: React.FC = () => {
                   minLength={2}
                   maxLength={60}
                   value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNickname(val);
+                    saveOnboardingDraft({ nickname: val });
+                  }}
                   placeholder="Ex: DuduMods"
                   className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
                 />
@@ -248,7 +336,11 @@ export const OnboardingModal: React.FC = () => {
                 minLength={2}
                 maxLength={300}
                 value={appGoal}
-                onChange={(e) => setAppGoal(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAppGoal(val);
+                  saveOnboardingDraft({ appGoal: val });
+                }}
                 placeholder="Ex: Quero criar meus próprios add-ons de dragões e monstros para jogar com meus amigos no Minecraft Bedrock."
                 className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#0B0E14] p-3 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
               />
@@ -256,36 +348,38 @@ export const OnboardingModal: React.FC = () => {
 
             {/* Como descobriu */}
             <div>
-              <label htmlFor="onb-discovery" className="block font-medium text-slate-200">
+              <label className="block font-medium text-slate-200 mb-1">
                 Como você descobriu o nosso aplicativo?
               </label>
-              <select
-                id="onb-discovery"
+              <CustomSelect
+                ariaLabel="Como você descobriu o nosso aplicativo?"
                 value={discoverySource}
-                onChange={(e) => setDiscoverySource(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-              >
-                {DISCOVERY_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => {
+                  setDiscoverySource(val);
+                  saveOnboardingDraft({ discoverySource: val });
+                }}
+                options={DISCOVERY_OPTIONS.map((opt) => ({
+                  value: opt,
+                  label: opt,
+                }))}
+                className="w-full"
+              />
             </div>
 
             {/* Pronto para usar */}
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2">
-              <label htmlFor="onb-ready" className="block font-semibold text-emerald-300">
+              <label className="block font-semibold text-emerald-300 mb-1">
                 Pronto para usar o aplicativo?
               </label>
-              <select
-                id="onb-ready"
+              <CustomSelect
+                ariaLabel="Pronto para usar o aplicativo?"
                 value={readyOption}
-                onChange={(e) => setReadyOption(e.target.value)}
-                className="w-full rounded-lg border border-emerald-500/40 bg-[#0B0E14] px-3 py-2 font-bold text-emerald-300 focus:border-emerald-500 focus:outline-none"
-              >
-                <option value="SIM!!!">SIM!!! (Verificado e de acordo com os termos)</option>
-              </select>
+                onChange={(val) => setReadyOption(val)}
+                options={[
+                  { value: 'SIM!!!', label: 'SIM!!! (Verificado e de acordo com os termos)' },
+                ]}
+                className="w-full"
+              />
             </div>
 
             <TurnstileWidget
@@ -304,9 +398,10 @@ export const OnboardingModal: React.FC = () => {
 
             <div className="pt-2">
               <button
-                type="submit"
+                type="button"
+                onClick={() => void handleSubmit()}
                 disabled={submitting || !agreed || !turnstileToken}
-                className="btn-interactive flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 px-5 py-3 text-xs font-bold text-white transition-all hover:from-sky-500 hover:to-emerald-500 disabled:opacity-50"
+                className="btn-interactive flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-emerald-600 px-5 py-3 text-xs font-bold text-white transition-all hover:from-sky-500 hover:to-emerald-500 disabled:opacity-50 cursor-pointer"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -316,7 +411,7 @@ export const OnboardingModal: React.FC = () => {
                 <span>Acessar o Mods Golfo</span>
               </button>
             </div>
-          </form>
+          </div>
         </div>
       </div>
 

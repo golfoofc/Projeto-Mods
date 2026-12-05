@@ -1,4 +1,4 @@
-import type { AddonProject, AppSettings, ExportRecord } from '../types/addon';
+import type { AddonProject, AppSettings, ExportRecord } from '../types/addon.ts';
 
 const DB_NAME = 'BedrockAddonStudioDB';
 const DB_VERSION = 1;
@@ -66,6 +66,10 @@ function hasWebCryptoAesGcm(): boolean {
   );
 }
 
+export function isByokPersistentEncryptionSupported(): boolean {
+  return hasWebCryptoAesGcm() && typeof indexedDB !== 'undefined';
+}
+
 export async function encryptByokPayload(
   plaintext: string,
   key: CryptoKey,
@@ -106,7 +110,14 @@ function openKeyringDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_KEYS, { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        keyringKeyPromise = null;
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error('Erro ao abrir Keyring IndexedDB.'));
   });
 }
@@ -275,7 +286,13 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_SETTINGS, { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error ?? new Error('Erro ao abrir IndexedDB.'));
   });
 }

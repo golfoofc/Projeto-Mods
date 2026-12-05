@@ -22,6 +22,7 @@ import type { AddonProject, ProjectFile } from '../types/addon';
 import { normalizeProjectPath, slugifyIdentifier } from '../utils/pathUtils';
 import { parseHexColor } from '../utils/pngHelper';
 import { postJson } from '../utils/apiClient';
+import { CustomSelect } from './common/CustomSelect';
 
 interface LayerItem {
   id: string;
@@ -485,27 +486,31 @@ export const TextureLabView: React.FC<TextureLabViewProps> = ({
 
       {/* AI Texture Generator Bar */}
       <div className="grid grid-cols-1 gap-2 rounded-lg border border-[#232B3B] bg-[#121722] p-3 lg:grid-cols-12">
-        <select
-          aria-label="Categoria da textura IA"
-          value={aiCategory}
-          onChange={(e) => setAiCategory(e.target.value as typeof aiCategory)}
-          className="rounded-md border border-[#232B3B] bg-[#0B0E14] px-2.5 py-2 text-xs text-slate-200 lg:col-span-2"
-        >
-          <option value="entity">Entidade</option>
-          <option value="block">Bloco</option>
-          <option value="item">Item</option>
-          <option value="particle">Partícula</option>
-          <option value="pack_icon">Ícone do Pacote</option>
-        </select>
-        <select
-          aria-label="Modo de geração IA"
-          value={aiMode}
-          onChange={(e) => setAiMode(e.target.value as typeof aiMode)}
-          className="rounded-md border border-[#232B3B] bg-[#0B0E14] px-2.5 py-2 text-xs text-slate-200 lg:col-span-2"
-        >
-          <option value="pixel-art">Pixel Art Estruturado</option>
-          <option value="hd-image">Imagem Generativa</option>
-        </select>
+        <div className="lg:col-span-2">
+          <CustomSelect
+            ariaLabel="Categoria da textura IA"
+            value={aiCategory}
+            onChange={(val) => setAiCategory(val as typeof aiCategory)}
+            options={[
+              { value: 'entity', label: 'Entidade' },
+              { value: 'block', label: 'Bloco' },
+              { value: 'item', label: 'Item' },
+              { value: 'particle', label: 'Partícula' },
+              { value: 'pack_icon', label: 'Ícone do Pacote' },
+            ]}
+          />
+        </div>
+        <div className="lg:col-span-2">
+          <CustomSelect
+            ariaLabel="Modo de geração IA"
+            value={aiMode}
+            onChange={(val) => setAiMode(val as typeof aiMode)}
+            options={[
+              { value: 'pixel-art', label: 'Pixel Art Estruturado' },
+              { value: 'hd-image', label: 'Imagem Generativa' },
+            ]}
+          />
+        </div>
         <input
           type="text"
           value={aiPrompt}
@@ -620,32 +625,22 @@ export const TextureLabView: React.FC<TextureLabViewProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] text-slate-400">Tamanho do pincel</label>
-              <select
+              <label className="block text-[11px] text-slate-400 mb-1">Tamanho do pincel</label>
+              <CustomSelect
+                ariaLabel="Tamanho do pincel"
                 value={brushSize}
-                onChange={(e) => setBrushSize(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-[#232B3B] bg-[#0B0E14] px-2 py-1.5 font-mono text-xs text-slate-100"
-              >
-                {[1, 2, 3, 4].map((b) => (
-                  <option key={b} value={b}>
-                    {b} px
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setBrushSize(Number(val))}
+                options={[1, 2, 3, 4].map((b) => ({ value: b, label: `${b} px` }))}
+              />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400">Dimensão PNG</label>
-              <select
+              <label className="block text-[11px] text-slate-400 mb-1">Dimensão PNG</label>
+              <CustomSelect
+                ariaLabel="Dimensão PNG"
                 value={size}
-                onChange={(e) => handleResize(Number(e.target.value))}
-                className="mt-1 w-full rounded border border-[#232B3B] bg-[#0B0E14] px-2 py-1.5 font-mono text-xs text-slate-100"
-              >
-                {[16, 32, 64, 128].map((s) => (
-                  <option key={s} value={s}>
-                    {s}x{s}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleResize(Number(val))}
+                options={[16, 32, 64, 128].map((s) => ({ value: s, label: `${s}x${s}` }))}
+              />
             </div>
           </div>
 
@@ -683,24 +678,22 @@ export const TextureLabView: React.FC<TextureLabViewProps> = ({
               {size}x{size} px · Transparência Alpha ativa
             </span>
             {project && pngPaths.length > 0 && (
-              <select
-                aria-label="Abrir textura do projeto"
-                value={pngPaths.includes(targetPath) ? targetPath : ''}
-                onChange={(e) => {
-                  const p = e.target.value;
-                  if (p && project.files[p]?.binaryBase64) {
-                    loadBase64IntoCanvas(project.files[p].binaryBase64!, p);
-                  }
-                }}
-                className="max-w-[240px] rounded border border-[#232B3B] bg-[#121722] px-2 py-1 font-mono text-xs text-slate-200"
-              >
-                <option value="">Abrir textura existente...</option>
-                {pngPaths.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+              <div className="w-[240px]">
+                <CustomSelect
+                  ariaLabel="Abrir textura do projeto"
+                  value={pngPaths.includes(targetPath) ? targetPath : ''}
+                  onChange={(val) => {
+                    const p = String(val);
+                    if (p && project.files[p]?.binaryBase64) {
+                      loadBase64IntoCanvas(project.files[p].binaryBase64!, p);
+                    }
+                  }}
+                  options={[
+                    { value: '', label: 'Abrir textura existente...' },
+                    ...pngPaths.map((p) => ({ value: p, label: p })),
+                  ]}
+                />
+              </div>
             )}
           </div>
 
@@ -818,19 +811,19 @@ export const TextureLabView: React.FC<TextureLabViewProps> = ({
               />
             </div>
             <div>
-              <label htmlFor="tex-link-cat" className="block text-[11px] text-slate-400">
+              <label className="block text-[11px] text-slate-400 mb-1">
                 Sincronizar definição JSON
               </label>
-              <select
-                id="tex-link-cat"
+              <CustomSelect
+                ariaLabel="Sincronizar definição JSON"
                 value={linkCategory}
-                onChange={(e) => setLinkCategory(e.target.value as typeof linkCategory)}
-                className="mt-1 w-full rounded border border-[#232B3B] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-slate-100"
-              >
-                <option value="none">Somente salvar arquivo PNG</option>
-                <option value="block">Registrar em terrain_texture.json</option>
-                <option value="item">Registrar em item_texture.json</option>
-              </select>
+                onChange={(val) => setLinkCategory(val as typeof linkCategory)}
+                options={[
+                  { value: 'none', label: 'Somente salvar arquivo PNG' },
+                  { value: 'block', label: 'Registrar em terrain_texture.json' },
+                  { value: 'item', label: 'Registrar em item_texture.json' },
+                ]}
+              />
             </div>
           </div>
         </aside>

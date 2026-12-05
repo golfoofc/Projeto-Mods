@@ -210,6 +210,7 @@ function paintUvAlignedEntityGrid(
   prompt: string,
   size: number,
   bonesOverride?: BedrockBone[],
+  textureWidthOverride?: number,
 ): string[][] {
   const grid = makeGrid(size, 'P');
   // Background neutral fill inside UV sheet
@@ -223,7 +224,8 @@ function paintUvAlignedEntityGrid(
   const geo = createGeometryForPrompt(prompt);
   const geoDesc = geo['minecraft:geometry'][0].description;
   const bones = bonesOverride ?? geo['minecraft:geometry'][0].bones;
-  const uvScale = size / (geoDesc.texture_width || 64);
+  const baseTexWidth = textureWidthOverride || geoDesc.texture_width || 64;
+  const uvScale = size / baseTexWidth;
 
   const rects = collectAllUvRects(bones);
   for (const r of rects) {
@@ -234,10 +236,45 @@ function paintUvAlignedEntityGrid(
     const bLower = r.boneName.toLowerCase();
 
     const isBellyFace =
-      r.face === 'D' && (bLower.includes('body') || bLower.includes('head') || bLower.includes('tail') || bLower.includes('jaw'));
+      r.face === 'D' &&
+      (bLower.includes('body') ||
+        bLower.includes('head') ||
+        bLower.includes('tail') ||
+        bLower.includes('jaw') ||
+        bLower.includes('torso'));
 
     if (isBellyFace) {
       fillRect(grid, rx, ry, rw, rh, 'B');
+      continue;
+    }
+
+    if (bLower.includes('horn') || bLower.includes('spike') || bLower.includes('tusk') || bLower.includes('claw')) {
+      fillRect(grid, rx, ry, rw, rh, 'A');
+      if (rh > 1) {
+        fillRect(grid, rx, ry, rw, Math.max(1, Math.floor(rh / 2)), 'H');
+      }
+      continue;
+    }
+
+    if (bLower.includes('ear')) {
+      fillRect(grid, rx, ry, rw, rh, 'P');
+      if (r.face === 'N' && rw >= 2 && rh >= 2) {
+        fillRect(grid, rx + 1, ry + 1, Math.max(1, rw - 2), Math.max(1, rh - 2), 'B');
+      }
+      continue;
+    }
+
+    if (bLower.includes('leg') || bLower.includes('arm') || bLower.includes('paw') || bLower.includes('foot')) {
+      fillRect(grid, rx, ry, rw, rh, 'P');
+      if (rh >= 3 && r.face !== 'U' && r.face !== 'D') {
+        fillRect(grid, rx, ry, rw, 1, 'H');
+        fillRect(grid, rx, ry + rh - 1, rw, 1, 'S');
+        if (rh >= 5) {
+          fillRect(grid, rx, ry + rh - 1, rw, 1, 'O');
+        }
+      } else if (r.face === 'U') {
+        fillRect(grid, rx, ry, rw, rh, 'H');
+      }
       continue;
     }
 
@@ -279,7 +316,11 @@ function paintUvAlignedEntityGrid(
     // Countershaded light belly on lower portion of lateral/front faces
     if (
       (r.face === 'E' || r.face === 'W' || r.face === 'N' || r.face === 'S') &&
-      (bLower.includes('body') || bLower.includes('head') || bLower.includes('tail') || bLower.includes('neck'))
+      (bLower.includes('body') ||
+        bLower.includes('head') ||
+        bLower.includes('tail') ||
+        bLower.includes('neck') ||
+        bLower.includes('torso'))
     ) {
       const bellyRows = Math.max(1, Math.floor(rh * 0.34));
       fillRect(grid, rx, ry + rh - bellyRows, rw, bellyRows, 'B');
@@ -294,7 +335,7 @@ function paintUvAlignedEntityGrid(
     if (bLower === 'head' && r.cubeIndex >= 2) {
       fillRect(grid, rx, ry, rw, rh, 'B');
     } else if (bLower === 'head' && r.cubeIndex === 1) {
-      // Snout / rostrum cube: dorsal slate blue, pale underside
+      // Snout / rostrum cube: dorsal color, pale underside
       fillRect(grid, rx, ry, rw, rh, 'P');
       if (rh >= 2) {
         fillRect(grid, rx, ry + rh - 1, rw, 1, 'B');
@@ -302,28 +343,34 @@ function paintUvAlignedEntityGrid(
     }
 
     // Expressive eyes on head lateral faces (E & W) and/or front face (N)
-    if (bLower === 'head' && r.cubeIndex === 0 && rw >= 3 && rh >= 3) {
+    if (bLower.includes('head') && r.cubeIndex === 0 && rw >= 3 && rh >= 3) {
       if (r.face === 'W') {
-        // Facing -Z forward is at right edge of W face (x = rx + rw - 2)
         const ex = rx + Math.max(1, rw - 2);
         const ey = ry + Math.max(1, Math.floor(rh * 0.45));
         plot(grid, ex, ey, 'E');
         plot(grid, ex - 1, ey, 'W');
         plot(grid, ex, ey - 1, 'S');
       } else if (r.face === 'E') {
-        // Facing -Z forward is at left edge of E face (x = rx + 1)
         const ex = rx + 1;
         const ey = ry + Math.max(1, Math.floor(rh * 0.45));
         plot(grid, ex, ey, 'E');
         plot(grid, ex + 1, ey, 'W');
         plot(grid, ex, ey - 1, 'S');
-      } else if (r.face === 'N' && (archetype === 'canine' || archetype === 'golem' || archetype === 'humanoid' || archetype === 'insect')) {
+      } else if (
+        r.face === 'N' &&
+        (archetype === 'canine' ||
+          archetype === 'golem' ||
+          archetype === 'humanoid' ||
+          archetype === 'insect' ||
+          archetype === 'dragon' ||
+          archetype === 'avian')
+      ) {
         const ey = ry + Math.max(1, Math.floor(rh * 0.42));
         plot(grid, rx + 1, ey, 'E');
         plot(grid, rx + 2, ey, 'W');
         plot(grid, rx + rw - 2, ey, 'E');
         plot(grid, rx + rw - 3, ey, 'W');
-        if (archetype === 'canine') {
+        if (archetype === 'canine' || archetype === 'dragon') {
           plot(grid, rx + Math.floor(rw / 2), ry + rh - 2, 'O');
         }
       }
@@ -339,8 +386,36 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
 
+  if (/picareta|pickaxe/.test(lower)) {
+    // Diagonal wooden handle + curved metallic/crystal head
+    for (let i = 3; i < size - 2; i++) {
+      const hx = i;
+      const hy = size - 1 - i + 2;
+      plot(grid, hx, hy, 'B');
+      plot(grid, hx - 1, hy, 'O');
+    }
+    for (let k = -Math.floor(size * 0.34); k <= Math.floor(size * 0.34); k++) {
+      const px = Math.round(size * 0.68 + k * 0.65);
+      const py = Math.round(size * 0.28 + Math.abs(k) * 0.45 + k * 0.35);
+      plot(grid, px, py, k === 0 ? 'A' : 'P');
+      plot(grid, px, py - 1, 'H');
+      plot(grid, px, py + 1, 'O');
+    }
+    return grid;
+  }
+
+  if (/machado|axe/.test(lower)) {
+    for (let i = 2; i < size - 3; i++) {
+      plot(grid, i, size - 1 - i, 'B');
+      plot(grid, i + 1, size - 1 - i, 'O');
+    }
+    fillRect(grid, size * 0.5, size * 0.14, size * 0.34, size * 0.36, 'P');
+    fillRect(grid, size * 0.56, size * 0.18, size * 0.2, size * 0.24, 'H');
+    plot(grid, size * 0.82, size * 0.3, 'A');
+    return grid;
+  }
+
   if (/espada|sword|l[aâ]mina|adaga|sabre/.test(lower)) {
-    // Diagonal pixel-art sword with outline, gleaming blade edge, crossguard, and pommel
     for (let i = 2; i < size - 2; i++) {
       const bx = size - 1 - i;
       const by = i;
@@ -352,17 +427,84 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
         plot(grid, bx + 1, by + 1, 'O');
       }
     }
-    // Crossguard
     const gx = Math.round(size * 0.31);
     const gy = Math.round(size * 0.69);
     for (let d = -2; d <= 2; d++) {
       plot(grid, gx + d, gy + d, 'A');
       plot(grid, gx + d, gy + d + 1, 'O');
     }
-    // Grip & pommel
     plot(grid, gx - 1, gy + 1, 'O');
     plot(grid, gx - 2, gy + 2, 'B');
     plot(grid, Math.max(1, gx - 3), Math.min(size - 2, gy + 3), 'A');
+    return grid;
+  }
+
+  if (/cajado|varinha|staff|wand|cetro|scepter/.test(lower)) {
+    for (let i = 3; i < size - 2; i++) {
+      plot(grid, i, size - 1 - i, 'O');
+      plot(grid, i + 1, size - 1 - i, 'S');
+    }
+    const ox = Math.round(size * 0.72);
+    const oy = Math.round(size * 0.25);
+    fillRect(grid, ox - 2, oy - 2, 4, 4, 'P');
+    fillRect(grid, ox - 1, oy - 1, 2, 2, 'A');
+    plot(grid, ox - 1, oy - 1, 'W');
+    return grid;
+  }
+
+  if (/escudo|shield/.test(lower)) {
+    for (let y = 2; y < size - 2; y++) {
+      const halfW = Math.max(1, Math.round(size * 0.36 * (1 - Math.max(0, y - cy) / (size * 0.7))));
+      for (let x = Math.round(cx - halfW); x <= Math.round(cx + halfW); x++) {
+        const isEdge = x === Math.round(cx - halfW) || x === Math.round(cx + halfW) || y === 2 || y >= size - 3;
+        grid[y][x] = isEdge ? 'O' : x < cx ? 'H' : 'P';
+      }
+    }
+    plot(grid, cx, cy, 'A');
+    return grid;
+  }
+
+  if (/po[cç][aã]o|frasco|potion|elixir|bottle/.test(lower)) {
+    fillRect(grid, cx - 1, 2, 3, 3, 'O');
+    plot(grid, cx, 2, 'B');
+    for (let y = 5; y < size - 2; y++) {
+      const rad = y < 7 ? 2 : Math.round(size * 0.34);
+      for (let x = Math.round(cx - rad); x <= Math.round(cx + rad); x++) {
+        const border = Math.abs(x - cx) === rad || y === size - 3;
+        grid[y][x] = border ? 'O' : y > size * 0.5 ? 'P' : 'H';
+      }
+    }
+    plot(grid, cx - 1, size * 0.6, 'W');
+    return grid;
+  }
+
+  if (/ma[cç][aã]|fruta|comida|food|apple|berry|baga|carne/.test(lower)) {
+    plot(grid, cx, 2, 'O');
+    plot(grid, cx + 1, 3, 'A');
+    for (let y = 4; y < size - 2; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        const dist = Math.hypot((x - cx) / (size * 0.34), (y - cy - 1) / (size * 0.32));
+        if (dist <= 1.0) {
+          grid[y][x] = dist > 0.82 ? 'O' : x < cx && y < cy ? 'H' : 'P';
+        }
+      }
+    }
+    plot(grid, cx - 2, cy - 1, 'W');
+    return grid;
+  }
+
+  if (/ovo|egg|spawn/.test(lower)) {
+    for (let y = 2; y < size - 1; y++) {
+      for (let x = 2; x < size - 2; x++) {
+        const ny = (y - cy) / (size * 0.42);
+        const widthFactor = ny < 0 ? 0.28 + (1 + ny) * 0.1 : 0.38;
+        const nx = (x - cx) / (size * widthFactor);
+        const d = nx * nx + ny * ny;
+        if (d <= 1.0) {
+          grid[y][x] = d > 0.78 ? 'O' : (x + y * 2) % 7 === 0 ? 'A' : x < cx ? 'H' : 'P';
+        }
+      }
+    }
     return grid;
   }
 
@@ -376,7 +518,6 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
         else if (d <= rInner) grid[y][x] = 'B';
       }
     }
-    // Needle
     for (let k = -Math.floor(rInner * 0.7); k <= Math.floor(rInner * 0.7); k++) {
       plot(grid, cx + k * 0.6, cy - k * 0.6, k >= 0 ? 'A' : 'E');
     }
@@ -385,7 +526,6 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
   }
 
   if (/golfinho|peixe|dolphin|aqu[aá]t|tridente/.test(lower)) {
-    // Stylized dolphin / fish emblem sprite inside transparent canvas
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const nx = (x - cx) / (size * 0.38);
@@ -396,16 +536,12 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
         }
       }
     }
-    // Dorsal fin
     plot(grid, cx, cy - size * 0.28, 'S');
     plot(grid, cx + 1, cy - size * 0.24, 'P');
-    // Snout
     plot(grid, cx - size * 0.4, cy + 1, 'P');
     plot(grid, cx - size * 0.44, cy + 1, 'H');
-    // Tail fluke
     plot(grid, cx + size * 0.4, cy - 2, 'S');
     plot(grid, cx + size * 0.4, cy + 2, 'S');
-    // Eye
     plot(grid, cx - size * 0.2, cy - 1, 'E');
     return grid;
   }
@@ -431,6 +567,9 @@ function paintItemSpriteGrid(prompt: string, size: number): string[][] {
 function paintBlockGrid(prompt: string, size: number): string[][] {
   const lower = prompt.toLowerCase();
   const isOre = /min[eé]rio|ore|rubi|esmeralda|ametista|cristal|gema/.test(lower);
+  const isBrick = /tijolo|brick|pedra|stone|muro/.test(lower);
+  const isWood = /madeira|wood|plank|t[aá]bua|tronco|log/.test(lower);
+  const isPortalOrTech = /portal|altar|m[aá]quina|bancada|tech|energia|reator/.test(lower);
   const grid = makeGrid(size, 'S');
 
   for (let y = 0; y < size; y++) {
@@ -440,10 +579,8 @@ function paintBlockGrid(prompt: string, size: number): string[][] {
         continue;
       }
       if (isOre) {
-        // Stone speckle base + vivid gem veins
         const speckle = (x * 7 + y * 13) % 5 === 0 ? 'B' : 'O';
         grid[y][x] = (x + y * 2) % 3 === 0 ? 'B' : speckle === 'B' ? 'S' : 'O';
-        // Mineral clusters
         const cluster =
           (Math.abs(x - size * 0.3) <= 1 && Math.abs(y - size * 0.32) <= 1) ||
           (Math.abs(x - size * 0.68) <= 1 && Math.abs(y - size * 0.42) <= 1) ||
@@ -451,6 +588,18 @@ function paintBlockGrid(prompt: string, size: number): string[][] {
         if (cluster) {
           grid[y][x] = (x + y) % 2 === 0 ? 'H' : 'P';
         }
+      } else if (isBrick) {
+        const mortarRow = y % 4 === 0;
+        const offset = Math.floor(y / 4) % 2 === 0 ? 0 : 4;
+        const mortarCol = (x + offset) % 8 === 0;
+        grid[y][x] = mortarRow || mortarCol ? 'O' : (x + y) % 5 === 0 ? 'H' : 'P';
+      } else if (isWood) {
+        const plankGap = y % 4 === 0;
+        grid[y][x] = plankGap ? 'O' : (x + y * 3) % 6 === 0 ? 'S' : y % 4 === 1 ? 'H' : 'P';
+      } else if (isPortalOrTech) {
+        const innerFrame = x >= 3 && y >= 3 && x <= size - 4 && y <= size - 4;
+        if (!innerFrame) grid[y][x] = 'S';
+        else grid[y][x] = (x + y) % 3 === 0 ? 'A' : (x * y) % 4 === 0 ? 'H' : 'P';
       } else {
         const tile = (x + y) % 4 === 0 ? 'H' : (x * 3 + y) % 5 === 0 ? 'S' : 'P';
         grid[y][x] = tile;
@@ -481,7 +630,6 @@ function paintPackIconGrid(prompt: string, size: number): string[][] {
     }
   }
 
-  // Stamp recognizable central emblem
   const inner = paintItemSpriteGrid(prompt, Math.max(16, Math.floor(size * 0.75)));
   const off = Math.floor((size - inner.length) / 2);
   for (let y = 0; y < inner.length; y++) {
@@ -499,6 +647,7 @@ export function buildThematicTextureGrid(params: {
   category: 'entity' | 'block' | 'item' | 'particle' | 'pack_icon';
   size: number;
   bones?: BedrockBone[];
+  textureWidth?: number;
 }): {
   palette: Array<{ symbol: string; hex: string }>;
   paletteMap: Record<string, string>;
@@ -521,7 +670,7 @@ export function buildThematicTextureGrid(params: {
 
   let grid: string[][];
   if (params.category === 'entity') {
-    grid = paintUvAlignedEntityGrid(params.prompt, params.size, params.bones);
+    grid = paintUvAlignedEntityGrid(params.prompt, params.size, params.bones, params.textureWidth);
   } else if (params.category === 'block') {
     grid = paintBlockGrid(params.prompt, params.size);
   } else if (params.category === 'pack_icon') {
@@ -540,6 +689,7 @@ export function createProceduralTextureBase64(params: {
   category: 'entity' | 'block' | 'item' | 'particle' | 'pack_icon';
   size: 16 | 32 | 64;
   bones?: BedrockBone[];
+  textureWidth?: number;
 }): string {
   const { paletteMap, rows } = buildThematicTextureGrid(params);
   return createPixelGridPngBase64(params.size, paletteMap, rows);

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { BrowserCreationHistoryEntry } from '../types/addon';
 import { filterBrowserMemoryHistory } from '../utils/browserMemoryHistory';
+import { CustomSelect } from './common/CustomSelect';
 
 interface MemoryHistoryPanelProps {
   entries: BrowserCreationHistoryEntry[];
@@ -140,20 +141,22 @@ export const MemoryHistoryPanel: React.FC<MemoryHistoryPanelProps> = ({
               className="w-full rounded-md border border-[#232B3B] bg-[#0B0E14] py-2 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
             />
           </div>
-          <select
-            aria-label="Filtrar por status do histórico"
-            value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as 'all' | BrowserCreationHistoryEntry['status'])
-            }
-            className="rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none"
-          >
-            <option value="all">Todos os status</option>
-            <option value="completed">Concluídos</option>
-            <option value="running">Em andamento</option>
-            <option value="error">Com erro</option>
-            <option value="cancelled">Cancelados</option>
-          </select>
+          <div className="w-48">
+            <CustomSelect
+              ariaLabel="Filtrar por status do histórico"
+              value={statusFilter}
+              onChange={(val) =>
+                setStatusFilter(val as 'all' | BrowserCreationHistoryEntry['status'])
+              }
+              options={[
+                { value: 'all', label: 'Todos os status' },
+                { value: 'completed', label: 'Concluídos' },
+                { value: 'running', label: 'Em andamento' },
+                { value: 'error', label: 'Com erro' },
+                { value: 'cancelled', label: 'Cancelados' },
+              ]}
+            />
+          </div>
         </div>
       </section>
 

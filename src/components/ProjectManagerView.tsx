@@ -20,6 +20,7 @@ import {
   type InspectedImportArchive,
 } from '../utils/packager';
 import { PROJECT_TEMPLATES } from '../utils/projectTemplates';
+import { CustomSelect } from './common/CustomSelect';
 
 interface ProjectManagerViewProps {
   projects: AddonProject[];
@@ -219,21 +220,20 @@ export const ProjectManagerView: React.FC<ProjectManagerViewProps> = ({
           />
         </div>
         <div className="sm:w-56">
-          <label htmlFor="pm-new-tpl" className="block text-xs font-medium text-slate-300">
+          <label className="block text-xs font-medium text-slate-300 mb-1">
             Modelo
           </label>
-          <select
-            id="pm-new-tpl"
+          <CustomSelect
+            ariaLabel="Modelo de projeto"
             value={newTemplate}
-            onChange={(e) => setNewTemplate(e.target.value as ProjectTemplateId)}
-            className="mt-1 w-full rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100"
-          >
-            {PROJECT_TEMPLATES.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.title}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setNewTemplate(val as ProjectTemplateId)}
+            options={PROJECT_TEMPLATES.map((t) => ({
+              value: t.id,
+              label: t.title,
+              subtitle: t.packs,
+            }))}
+            className="w-full"
+          />
         </div>
         <button
           type="submit"

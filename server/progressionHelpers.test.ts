@@ -80,7 +80,7 @@ test('normalizeProgressionResponse: normaliza formatos variados, filtra caminhos
   assert.deepEqual(normalized.suggestedNextPrompts, ['Adicionar receita', 'Criar script']);
 });
 
-test('buildLocalProceduralProgression: gera alterações válidas para scripts, blocos e itens', () => {
+test('buildLocalProceduralProgression: gera alterações válidas para scripts, blocos e itens preservando catálogos', () => {
   const scriptRes = buildLocalProceduralProgression({
     instruction: 'Adicionar script de boas-vindas ao jogador no mundo',
     projectName: 'Mod Teste',
@@ -99,17 +99,38 @@ test('buildLocalProceduralProgression: gera alterações válidas para scripts, 
     ],
   });
   assert.ok(scriptRes.fileChanges.some((c) => c.path === 'behavior_pack/scripts/main.js'));
-  assert.ok(scriptRes.fileChanges.some((c) => c.path === 'behavior_pack/manifest.json'));
+  const updatedManifest = JSON.parse(
+    scriptRes.fileChanges.find((c) => c.path === 'behavior_pack/manifest.json')?.content ?? '{}',
+  );
+  assert.equal(updatedManifest.dependencies[0].version, '1.18.0');
 
   const itemRes = buildLocalProceduralProgression({
     instruction: 'Criar espada de rubi poderosa',
     projectName: 'Mod Teste',
     namespace: 'mod_teste',
     targetVersion: '1.26.20',
-    existingFiles: [],
+    existingFiles: [
+      {
+        path: 'resource_pack/textures/item_texture.json',
+        content: JSON.stringify({
+          resource_pack_name: 'mod_teste',
+          texture_name: 'atlas.items',
+          texture_data: { antigo_item: { textures: 'textures/items/antigo_item' } },
+        }),
+      },
+    ],
   });
   assert.ok(itemRes.fileChanges.some((c) => c.path.startsWith('behavior_pack/items/')));
-  assert.ok(itemRes.fileChanges.some((c) => c.path.startsWith('behavior_pack/recipes/')));
+  const recipeChange = itemRes.fileChanges.find((c) => c.path.startsWith('behavior_pack/recipes/'));
+  assert.ok(recipeChange);
+  const parsedRecipe = JSON.parse(recipeChange.content ?? '{}');
+  assert.ok(Array.isArray(parsedRecipe['minecraft:recipe_shaped']?.unlock));
+
+  const itemAtlas = JSON.parse(
+    itemRes.fileChanges.find((c) => c.path === 'resource_pack/textures/item_texture.json')?.content ?? '{}',
+  );
+  assert.ok(itemAtlas.texture_data.antigo_item, 'Item anterior deve ser preservado');
+  assert.ok(itemRes.fileChanges.some((c) => c.path === 'resource_pack/texts/pt_BR.lang'));
   assert.ok(itemRes.texturesToGenerate.length > 0);
 });
 

@@ -1,4 +1,4 @@
-import type { AddonProject, ConversationMessage } from '../types/addon';
+import type { AddonProject, ConversationMessage } from '../types/addon.ts';
 
 const GENERIC_SUGGESTION_PATTERNS = [
   /adicionar um novo item especial/i,

@@ -1,13 +1,7 @@
 import {
-  clearModelCooldown,
-  delayMs,
-  extractErrorStatusCode,
+  createRequestAbortScope,
   extractOpenAiChoiceResult,
   formatSchemaForPrompt,
-  getModelCooldown,
-  isTransientHttpStatus,
-  isTransientNetworkError,
-  markModelCooldown,
   redactSecretsFromText,
   safeParseModelJson,
   type OpenAiCompatibleResponse,
@@ -35,11 +29,19 @@ export async function callOpenRouterChatCompletion(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<string> {
   const timeoutMs = params.timeoutMs ?? 40000;
   const maxTokens = params.maxTokens ?? 4000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  if (params.signal?.aborted) {
+    const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+    cancelErr.name = 'AbortError';
+    cancelErr.statusCode = 499;
+    throw cancelErr;
+  }
+
+  const abortScope = createRequestAbortScope(timeoutMs, params.signal);
 
   let systemPrompt = `${params.systemInstruction}\n\nIMPORTANTE: Responda ESTRITAMENTE em formato JSON puro, sem blocos markdown extras ou conversa informal. Garanta que o JSON seja válido e completo.`;
   if (params.schema) {
@@ -69,10 +71,8 @@ export async function callOpenRouterChatCompletion(params: {
         'X-Title': 'Mods Golfo Studio Bedrock',
       },
       body: JSON.stringify(bodyPayload),
-      signal: controller.signal,
+      signal: abortScope.signal,
     });
-
-    clearTimeout(timer);
 
     if (!res.ok) {
       let errorBody = '';
@@ -83,7 +83,7 @@ export async function callOpenRouterChatCompletion(params: {
         errorBody = await res.text();
       }
 
-      // Se rejeitar response_format, tenta uma vez sem
+      // Se rejeitar response_format, tenta uma vez sem (com o mesmo AbortSignal/timeout)
       if (res.status === 400 && bodyPayload.response_format) {
         delete bodyPayload.response_format;
         const retryRes = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
@@ -95,6 +95,7 @@ export async function callOpenRouterChatCompletion(params: {
             'X-Title': 'Mods Golfo Studio Bedrock',
           },
           body: JSON.stringify(bodyPayload),
+          signal: abortScope.signal,
         });
         if (retryRes.ok) {
           const retryData = (await retryRes.json()) as OpenAiCompatibleResponse;
@@ -119,9 +120,14 @@ export async function callOpenRouterChatCompletion(params: {
 
     throw new Error(`OpenRouter retornou resposta sem conteúdo de texto válido para ${params.model}.`);
   } catch (err: unknown) {
-    clearTimeout(timer);
     const errObj = err as Error & { name?: string };
-    if (errObj?.name === 'AbortError') {
+    if (abortScope.wasCancelled()) {
+      const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+      cancelErr.name = 'AbortError';
+      cancelErr.statusCode = 499;
+      throw cancelErr;
+    }
+    if (abortScope.didTimeout() || errObj?.name === 'AbortError') {
       const timeoutErr = new Error(
         `Tempo limite excedido (${Math.round(timeoutMs / 1000)}s) ao consultar OpenRouter.`,
       ) as Error & { statusCode?: number };
@@ -129,6 +135,8 @@ export async function callOpenRouterChatCompletion(params: {
       throw timeoutErr;
     }
     throw err;
+  } finally {
+    abortScope.cleanup();
   }
 }
 
@@ -140,6 +148,7 @@ export async function generateOpenRouterJson<T>(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   const rawText = await callOpenRouterChatCompletion(params);
   return safeParseModelJson<T>(rawText);

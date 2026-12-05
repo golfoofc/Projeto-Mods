@@ -181,11 +181,12 @@ export function parseHexColor(hex: string): [number, number, number, number] {
     ];
   }
   if (clean.length === 8) {
+    const alpha = parseInt(clean.slice(6, 8), 16);
     return [
       parseInt(clean.slice(0, 2), 16) || 0,
       parseInt(clean.slice(2, 4), 16) || 0,
       parseInt(clean.slice(4, 6), 16) || 0,
-      parseInt(clean.slice(6, 8), 16) ?? 255,
+      Number.isFinite(alpha) ? alpha : 255,
     ];
   }
   return [0, 0, 0, 0];

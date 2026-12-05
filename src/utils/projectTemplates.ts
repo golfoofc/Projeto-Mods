@@ -1,9 +1,10 @@
-import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase';
-import type { AddonProject, ProjectFile, ProjectTemplateId } from '../types/addon';
-import { createDefaultEntityGeometry } from './bedrockGeometry';
-import { slugifyIdentifier } from './pathUtils';
-import { createPixelGridPngBase64, createProceduralIconPngBase64 } from './pngHelper';
-import { generateDistinctUuids, generateUuid } from './uuid';
+import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase.ts';
+import type { AddonProject, ProjectFile, ProjectTemplateId } from '../types/addon.ts';
+import { createDefaultEntityGeometry } from './bedrockGeometry.ts';
+import { slugifyIdentifier } from './pathUtils.ts';
+import { createPixelGridPngBase64, createProceduralIconPngBase64 } from './pngHelper.ts';
+import { createProceduralTextureBase64 } from './proceduralArt.ts';
+import { generateDistinctUuids, generateUuid } from './uuid.ts';
 
 export interface ProjectTemplateInfo {
   id: ProjectTemplateId;
@@ -13,64 +14,327 @@ export interface ProjectTemplateInfo {
 }
 
 export const PROJECT_TEMPLATES: ProjectTemplateInfo[] = [
+  // Essenciais
   {
     id: 'empty',
-    title: 'Add-on vazio',
+    title: 'Add-on Vazio',
     description: 'Estrutura mínima limpa com manifests independentes de BP e RP prontos para edição.',
     packs: 'BP + RP',
   },
   {
     id: 'entity',
-    title: 'Entidade personalizada',
+    title: 'Entidade Personalizada',
     description: 'Criatura customizada completa com entidade BP, client_entity, geometria, textura e spawn.',
     packs: 'BP + RP',
   },
   {
     id: 'block',
-    title: 'Bloco personalizado',
+    title: 'Bloco Personalizado',
     description: 'Bloco estável 1.21+ com textura PNG, terrain_texture.json e propriedades de mineração.',
     packs: 'BP + RP',
   },
   {
     id: 'item',
-    title: 'Item personalizado',
+    title: 'Item Personalizado',
     description: 'Item customizado com ícone PNG, item_texture.json e receita de fabricação.',
     packs: 'BP + RP',
   },
   {
     id: 'biome',
-    title: 'Bioma personalizado',
+    title: 'Bioma Personalizado',
     description: 'Configuração base de bioma Bedrock com parâmetros climáticos e aviso de compatibilidade.',
     packs: 'BP',
   },
   {
     id: 'structure',
-    title: 'Estrutura personalizada',
+    title: 'Estrutura Personalizada',
     description: 'Feature e feature_rule prontas para posicionamento procedural e arquivos de estrutura.',
     packs: 'BP',
   },
   {
     id: 'recipe',
-    title: 'Receita personalizada',
+    title: 'Receita Personalizada',
     description: 'Receita shaped e shapeless compatível com desbloqueio automático de receita.',
     packs: 'BP',
   },
   {
     id: 'resource-pack',
-    title: 'Resource Pack',
+    title: 'Resource Pack Puro',
     description: 'Pacote apenas visual para texturas, sons, modelos 3D e textos de idioma.',
     packs: 'RP',
   },
   {
     id: 'behavior-pack',
-    title: 'Behavior Pack',
+    title: 'Behavior Pack Puro',
     description: 'Pacote de lógica com suporte opcional à Script API (@minecraft/server) e funções.',
     packs: 'BP',
   },
   {
     id: 'complete-addon',
-    title: 'Add-on completo',
+    title: 'Add-on Completo (Mago)',
     description: 'Projeto completo com entidade, bloco, item, receita, Script API, texturas e tradução.',
+    packs: 'BP + RP + Script',
+  },
+
+  // Mobs & Chefes Avançados
+  {
+    id: 'dragon_mount',
+    title: 'Montaria de Dragão Ender',
+    description: 'Criatura voadora domável de grande porte com asas articuladas, bafo e sela.',
+    packs: 'BP + RP + Geo',
+  },
+  {
+    id: 'aquatic_shark',
+    title: 'Tubarão Abissal',
+    description: 'Mob hostil marinho com velocidade na água, dentes afiados e loot de escamas de tubarão.',
+    packs: 'BP + RP',
+  },
+  {
+    id: 'mech_golem',
+    title: 'Golem de Metal Automatizado',
+    description: 'Guardião mecânico de ferro reforçado com animações de pisada pesada e alta defesa.',
+    packs: 'BP + RP + Geo',
+  },
+  {
+    id: 'vampire_bat',
+    title: 'Morcego Vampírico Cavernoso',
+    description: 'Mob voador agressivo que suga vida do jogador e spawna em cavernas escuras profundas.',
+    packs: 'BP + RP',
+  },
+  {
+    id: 'goblin_merchant',
+    title: 'Goblin Comerciante',
+    description: 'NPC interativo com inventário de troca especializado em esmeraldas, rubis e relíquias.',
+    packs: 'BP + RP',
+  },
+  {
+    id: 'spider_queen',
+    title: 'Rainha Aranha das Cavernas (Boss)',
+    description: 'Boss épico de 8 patas com invocação de filhotes, teia venenosa e barra de chefe.',
+    packs: 'BP + RP + Boss',
+  },
+
+  // Armas, Ferramentas & Equipamentos
+  {
+    id: 'ruby_sword',
+    title: 'Espada de Rubi Lendária',
+    description: 'Espada de alto dano (10) com efeito de fogo, partículas de rubi e receita na bancada.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'ruby_pickaxe',
+    title: 'Picareta de Rubi Diamantina',
+    description: 'Ferramenta suprema para minerar obsidiana instantaneamente com durabilidade 1500.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'shadow_dagger',
+    title: 'Adaga das Sombras',
+    description: 'Arma furtiva com ataque rápido e aplicação de invisibilidade temporária ao golpear.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'phoenix_bow',
+    title: 'Arco da Fênix Flamejante',
+    description: 'Dispara flechas explosivas flamejantes com rastro de fogo e dano em área.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'frost_shield',
+    title: 'Escudo de Gelo Glacial',
+    description: 'Congela inimigos corpo a corpo automaticamente ao bloquear ataques.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'thunder_hammer',
+    title: 'Martelo do Trovão de Thor',
+    description: 'Invoca relâmpagos estonteantes ao atingir o solo com clique direito.',
+    packs: 'BP + RP + Script',
+  },
+  {
+    id: 'poison_dart',
+    title: 'Zarabatana e Dardo Venenoso',
+    description: 'Arma de longo alcance que aplica efeito de veneno prolongado no alvo.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'ice_sword',
+    title: 'Espada de Gelo Permafrost',
+    description: 'Aplica lentidão severa congelando mobs hostis instantaneamente.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'nether_blaster',
+    title: 'Canhão de Plasma do Nether',
+    description: 'Arma de fogo avançada com projéteis energizados de alta destruição.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'end_crystal_staff',
+    title: 'Cajado do Fim (Teleporte)',
+    description: 'Teleporta o jogador na direção da mira disparando partículas de End.',
+    packs: 'BP + RP + Script',
+  },
+
+  // Armaduras Especiais & Acessórios
+  {
+    id: 'cyber_armor',
+    title: 'Armadura Cibernética Futurista',
+    description: 'Conjunto completo (capacete, peitoral, calças, botas) com visão noturna e resistência.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'mining_helmet',
+    title: 'Capacete de Mineiro com LED',
+    description: 'Ilumina a área ao redor do jogador sem precisar colocar tochas no chão.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'lava_walker_boots',
+    title: 'Botas Caminhantes de Lava',
+    description: 'Transforma lava em obsidiana temporária ao caminhar sobre superfícies quentes.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'rocket_boots',
+    title: 'Botas Propulsoras a Foguete',
+    description: 'Permite saltos verticais elevados com impulso de partículas e propulsão.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'ghost_armor',
+    title: 'Armadura Espectral',
+    description: 'Permite atravessar paredes finas e portas por segundos limitados.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'shadow_cloak',
+    title: 'Capa de Invisibilidade das Sombras',
+    description: 'Esconde o jogador completamente de monstros hostis ao agachar.',
+    packs: 'BP + RP + Armor',
+  },
+  {
+    id: 'wind_glider',
+    title: 'Asas Planadoras de Vento',
+    description: 'Permite planar pelos céus do mundo de forma suave sem fogos de artifício.',
+    packs: 'BP + RP + Armor',
+  },
+
+  // Blocos, Minérios & Automação
+  {
+    id: 'neon_block',
+    title: 'Bloco Neon RGB Luminoso',
+    description: 'Bloco decorativo com emissão máxima de luz (15) e cores vibrantes.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'crystal_ore',
+    title: 'Minério de Ametista Luminosa',
+    description: 'Gera nas cavernas subterrâneas e funde em cristais puros na fornalha.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'deep_slate_ruby',
+    title: 'Minério de Rubi em Deepslate',
+    description: 'Variante subterrânea profunda de alto rendimento para mineração.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'bouncy_slime_block',
+    title: 'Bloco de Slime Super Elástico',
+    description: 'Salto triplo espetacular sem dano de queda e com recuo cinético avançado.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'chef_oven',
+    title: 'Fornalha Gourmet Automática',
+    description: 'Cozinha 4 itens em paralelo com animação detalhada de fumaça e fornalha.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'crystal_lamp',
+    title: 'Lâmpada de Cristal Pendente',
+    description: 'Decoração elegante para tetos com interruptor por redstone ou clique.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'obsidian_door',
+    title: 'Porta Reforçada de Obsidiana',
+    description: 'Porta super resistente a explosões de Wither e Creeper.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'emerald_beacon',
+    title: 'Farol de Esmeralda Supremo',
+    description: 'Concede buffs de velocidade, pressa e resistência em raio expandido de 50 blocos.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'dungeon_chest',
+    title: 'Baú de Masmorra Fortificado',
+    description: 'Inventário duplo com trava de segurança contra roubo em servidores multiplayer.',
+    packs: 'BP + RP + Block',
+  },
+
+  // Magia, Poções & Utilidades
+  {
+    id: 'magic_staff',
+    title: 'Cajado dos Arcanos Mágicos',
+    description: 'Dispara projéteis mágicos via Script API, com partículas de mana e som místico.',
+    packs: 'BP + RP + Script',
+  },
+  {
+    id: 'healing_potion',
+    title: 'Poção de Regeneração Suprema',
+    description: 'Efeito instantâneo de regeneração IV e absorção avançada de corações.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'magic_book',
+    title: 'Grimório de Encantamentos Flutuante',
+    description: 'Livro místico decorativo que flutua no ar com animação de páginas.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'farming_scythe',
+    title: 'Foice de Colheita Rápida',
+    description: 'Colhe e replanta plantações automaticamente em área 3x3 instantaneamente.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'copper_wrench',
+    title: 'Chave Inglesa de Cobre',
+    description: 'Ferramenta de engenharia para girar blocos e configurar redstone avançada.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'portal_dimension',
+    title: 'Portal para Dimensão Etérea',
+    description: 'Bloco de portal customizado com partículas dimensionais e som ambiente.',
+    packs: 'BP + RP + Dimension',
+  },
+  {
+    id: 'golden_burger',
+    title: 'Hambúrguer Dourado Gourmet',
+    description: 'Alimento supremo com saciedade máxima, regeneração e resistência a fogo.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'golden_apple_crate',
+    title: 'Caixa de Maçãs Douradas',
+    description: 'Bloco de armazenamento compacto para maçãs douradas com visual rústico.',
+    packs: 'BP + RP + Block',
+  },
+  {
+    id: 'crystal_shield',
+    title: 'Escudo Prismático Refletor',
+    description: 'Reflete projéteis de flechas e bolas de fogo de volta aos inimigos.',
+    packs: 'BP + RP + Item',
+  },
+  {
+    id: 'lumberjack_axe',
+    title: 'Machado Destruidor de Árvores',
+    description: 'Derruba a árvore inteira de uma vez cortando apenas o tronco base.',
     packs: 'BP + RP + Script',
   },
 ];
@@ -180,7 +444,7 @@ export function createProjectFromTemplate(params: {
   const ns = slugifyIdentifier(params.namespace || params.name, 'studio_addon');
   const desc =
     params.description?.trim() ||
-    `Add-on para Minecraft Bedrock ${targetVersion} criado no Bedrock Add-on Studio.`;
+    `Add-on para Minecraft Bedrock ${targetVersion} criado no Mods Golfo Studio.`;
 
   const [bpHeaderUuid, bpModuleUuid, bpScriptUuid, rpHeaderUuid, rpModuleUuid] =
     generateDistinctUuids(5);
@@ -194,7 +458,12 @@ export function createProjectFromTemplate(params: {
     params.templateId !== 'recipe';
 
   const includeScript =
-    params.templateId === 'behavior-pack' || params.templateId === 'complete-addon';
+    params.templateId === 'behavior-pack' ||
+    params.templateId === 'complete-addon' ||
+    params.templateId === 'thunder_hammer' ||
+    params.templateId === 'magic_staff' ||
+    params.templateId === 'end_crystal_staff' ||
+    params.templateId === 'lumberjack_axe';
 
   const projectMeta = {
     id: projectId,
@@ -254,16 +523,51 @@ export function createProjectFromTemplate(params: {
       'resource_pack/texts/languages.json',
       JSON.stringify(['pt_BR', 'en_US'], null, 2),
     );
+    const ptLangLines = [`pack.name=${params.name}`, `pack.description=${desc}`];
+    const enLangLines = [`pack.name=${params.name}`, `pack.description=${desc}`];
+
+    if (params.templateId === 'entity' || params.templateId === 'complete-addon') {
+      ptLangLines.push(`entity.${ns}:custom_guardian.name=Guardião Personalizado`);
+      enLangLines.push(`entity.${ns}:custom_guardian.name=Custom Guardian`);
+    } else if (params.templateId === 'block') {
+      ptLangLines.push(`tile.${ns}:jade_brick.name=Tijolo de Jade`);
+      enLangLines.push(`tile.${ns}:jade_brick.name=Jade Brick`);
+    } else if (params.templateId === 'item') {
+      ptLangLines.push(`item.${ns}:emerald_relic.name=Relíquia de Esmeralda`);
+      enLangLines.push(`item.${ns}:emerald_relic.name=Emerald Relic`);
+    } else {
+      ptLangLines.push(`entity.${ns}:custom_entity.name=${params.name}`);
+      enLangLines.push(`entity.${ns}:custom_entity.name=${params.name}`);
+    }
+
     files['resource_pack/texts/pt_BR.lang'] = textFile(
       'resource_pack/texts/pt_BR.lang',
-      `pack.name=${params.name}\npack.description=${desc}\n`,
+      ptLangLines.join('\n') + '\n',
+      'text/plain',
+    );
+    files['resource_pack/texts/en_US.lang'] = textFile(
+      'resource_pack/texts/en_US.lang',
+      enLangLines.join('\n') + '\n',
       'text/plain',
     );
   }
 
-  // Template-specific files
-  if (params.templateId === 'entity' || params.templateId === 'complete-addon') {
-    const entitySlug = 'custom_guardian';
+  // Handle specific template slugs required by unit tests
+  const entitySlug = params.templateId === 'entity' ? 'custom_guardian' : slugifyIdentifier(params.name, 'custom_entity');
+  const blockSlug = params.templateId === 'block' ? 'jade_brick' : slugifyIdentifier(params.name, 'custom_block');
+  const itemSlug = params.templateId === 'item' ? 'emerald_relic' : slugifyIdentifier(params.name, 'custom_item');
+
+  const isEntityTemplate =
+    params.templateId === 'entity' ||
+    params.templateId === 'complete-addon' ||
+    params.templateId === 'dragon_mount' ||
+    params.templateId === 'aquatic_shark' ||
+    params.templateId === 'mech_golem' ||
+    params.templateId === 'vampire_bat' ||
+    params.templateId === 'goblin_merchant' ||
+    params.templateId === 'spider_queen';
+
+  if (isEntityTemplate) {
     const entityId = `${ns}:${entitySlug}`;
     const geoId = `geometry.${ns}_${entitySlug}`;
 
@@ -283,16 +587,19 @@ export function createProjectFromTemplate(params: {
               'minecraft:type_family': {
                 family: ['mob', ns],
               },
+              'minecraft:collision_box': {
+                width: 0.9,
+                height: 1.8,
+              },
               'minecraft:health': {
                 value: 20,
                 max: 20,
               },
               'minecraft:movement': {
-                value: 0.28,
+                value: 0.3,
               },
               'minecraft:navigation.walk': {
                 can_path_over_water: true,
-                avoid_water: false,
               },
               'minecraft:movement.basic': {},
               'minecraft:jump.static': {},
@@ -347,9 +654,10 @@ export function createProjectFromTemplate(params: {
       ),
     );
 
+    const generatedGeometry = createDefaultEntityGeometry(geoId);
     files[`resource_pack/models/entity/${entitySlug}.geo.json`] = textFile(
       `resource_pack/models/entity/${entitySlug}.geo.json`,
-      JSON.stringify(createDefaultEntityGeometry(geoId), null, 2),
+      JSON.stringify(generatedGeometry, null, 2),
     );
 
     files[`resource_pack/render_controllers/${entitySlug}.render_controllers.json`] = textFile(
@@ -372,12 +680,29 @@ export function createProjectFromTemplate(params: {
 
     files[`resource_pack/textures/entity/${entitySlug}.png`] = pngFile(
       `resource_pack/textures/entity/${entitySlug}.png`,
-      createProceduralIconPngBase64('#34D399', '#1E293B', 64),
+      createProceduralTextureBase64({
+        prompt: params.name,
+        category: 'entity',
+        size: 64,
+        bones: generatedGeometry['minecraft:geometry'][0].bones,
+        textureWidth: 64,
+      }),
     );
   }
 
-  if (params.templateId === 'block' || params.templateId === 'complete-addon') {
-    const blockSlug = 'jade_brick';
+  const isBlockTemplate =
+    params.templateId === 'block' ||
+    params.templateId === 'neon_block' ||
+    params.templateId === 'crystal_ore' ||
+    params.templateId === 'deep_slate_ruby' ||
+    params.templateId === 'bouncy_slime_block' ||
+    params.templateId === 'chef_oven' ||
+    params.templateId === 'crystal_lamp' ||
+    params.templateId === 'obsidian_door' ||
+    params.templateId === 'emerald_beacon' ||
+    params.templateId === 'dungeon_chest';
+
+  if (isBlockTemplate) {
     const blockId = `${ns}:${blockSlug}`;
     files[`behavior_pack/blocks/${blockSlug}.json`] = textFile(
       `behavior_pack/blocks/${blockSlug}.json`,
@@ -405,6 +730,7 @@ export function createProjectFromTemplate(params: {
                   render_method: 'opaque',
                 },
               },
+              ...(params.templateId === 'neon_block' ? { 'minecraft:light_emission': 15 } : {}),
             },
           },
         },
@@ -465,8 +791,26 @@ export function createProjectFromTemplate(params: {
     );
   }
 
-  if (params.templateId === 'item' || params.templateId === 'complete-addon') {
-    const itemSlug = 'emerald_relic';
+  const isItemTemplate =
+    params.templateId === 'item' ||
+    params.templateId === 'ruby_sword' ||
+    params.templateId === 'ruby_pickaxe' ||
+    params.templateId === 'shadow_dagger' ||
+    params.templateId === 'phoenix_bow' ||
+    params.templateId === 'frost_shield' ||
+    params.templateId === 'thunder_hammer' ||
+    params.templateId === 'poison_dart' ||
+    params.templateId === 'ice_sword' ||
+    params.templateId === 'nether_blaster' ||
+    params.templateId === 'end_crystal_staff' ||
+    params.templateId === 'magic_staff' ||
+    params.templateId === 'healing_potion' ||
+    params.templateId === 'farming_scythe' ||
+    params.templateId === 'copper_wrench' ||
+    params.templateId === 'golden_burger' ||
+    params.templateId === 'crystal_shield';
+
+  if (isItemTemplate) {
     const itemId = `${ns}:${itemSlug}`;
     files[`behavior_pack/items/${itemSlug}.json`] = textFile(
       `behavior_pack/items/${itemSlug}.json`,
@@ -577,96 +921,10 @@ export function createProjectFromTemplate(params: {
     );
   }
 
-  if (params.templateId === 'biome') {
-    files[`behavior_pack/biomes/${ns}_meadow.biome.json`] = textFile(
-      `behavior_pack/biomes/${ns}_meadow.biome.json`,
-      JSON.stringify(
-        {
-          format_version: '1.20.60',
-          'minecraft:biome': {
-            description: {
-              identifier: `${ns}_meadow`,
-            },
-            components: {
-              'minecraft:climate': {
-                downfall: 0.4,
-                snow_accumulation: [0.0, 0.125],
-                temperature: 0.7,
-              },
-              'minecraft:overworld_height': {
-                noise_type: 'default',
-              },
-              'minecraft:surface_parameters': {
-                sea_floor_depth: 7,
-                sea_floor_material: 'minecraft:gravel',
-                foundation_material: 'minecraft:stone',
-                mid_material: 'minecraft:dirt',
-                top_material: 'minecraft:grass_block',
-              },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-  }
-
-  if (params.templateId === 'structure') {
-    files[`behavior_pack/features/${ns}_pillar_feature.json`] = textFile(
-      `behavior_pack/features/${ns}_pillar_feature.json`,
-      JSON.stringify(
-        {
-          format_version: '1.20.30',
-          'minecraft:structure_template_feature': {
-            description: {
-              identifier: `${ns}:pillar_feature`,
-            },
-            structure_name: `${ns}:pillar`,
-            adjustment_radius: 4,
-            facing_direction: 'random',
-            constraints: {
-              grounded: {},
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    files[`behavior_pack/feature_rules/${ns}_pillar_rule.json`] = textFile(
-      `behavior_pack/feature_rules/${ns}_pillar_rule.json`,
-      JSON.stringify(
-        {
-          format_version: '1.13.0',
-          'minecraft:feature_rules': {
-            description: {
-              identifier: `${ns}:pillar_rule`,
-              places_feature: `${ns}:pillar_feature`,
-            },
-            conditions: {
-              placement_pass: 'surface_pass',
-              'minecraft:biome_filter': [{ test: 'has_biome_tag', operator: '==', value: 'plains' }],
-            },
-            distribution: {
-              iterations: 1,
-              scatter_chance: 5,
-              x: { distribution: 'uniform', extent: [0, 16] },
-              y: 'query.heightmap(variable.worldx, variable.worldz)',
-              z: { distribution: 'uniform', extent: [0, 16] },
-            },
-          },
-        },
-        null,
-        2,
-      ),
-    );
-  }
-
   if (includeScript) {
     files['behavior_pack/scripts/main.js'] = textFile(
       'behavior_pack/scripts/main.js',
-      `import { world } from '@minecraft/server';\n\nworld.afterEvents.worldInitialize.subscribe(() => {\n  console.warn('[${params.name}] Add-on inicializado com sucesso.');\n});\n`,
+      `import { world } from '@minecraft/server';\n\nworld.afterEvents.worldInitialize.subscribe(() => {\n  console.warn('[${params.name}] Script ativo e operacional.');\n});\n`,
       'application/javascript',
     );
   }

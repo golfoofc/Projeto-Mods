@@ -1,5 +1,6 @@
 import {
   clearModelCooldown,
+  createRequestAbortScope,
   delayMs,
   extractErrorStatusCode,
   extractOpenAiChoiceResult,
@@ -145,34 +146,6 @@ export function isMistralModel(modelId: string): boolean {
   return getCachedMistralModels().some((m) => m.id === trimmed);
 }
 
-async function verifyMistralPlanEligibility(apiKey: string): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(`${MISTRAL_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'ministral-3b-latest',
-        messages: [{ role: 'user', content: 'ok' }],
-        max_tokens: 1,
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.status === 401 || res.status === 402 || res.status === 403) {
-      return false;
-    }
-    return res.ok || res.status === 429;
-  } catch {
-    clearTimeout(timer);
-    return false;
-  }
-}
-
 export async function fetchMistralModels(forceRefresh = false): Promise<{
   ok: boolean;
   planActive: boolean;
@@ -210,20 +183,19 @@ export async function fetchMistralModels(forceRefresh = false): Promise<{
     const timer = setTimeout(() => controller.abort(), 7000);
 
     try {
-      const [res, hasActiveSubscription] = await Promise.all([
-        fetch(`${MISTRAL_BASE_URL}/models`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-          },
-          signal: controller.signal,
-        }),
-        verifyMistralPlanEligibility(apiKey),
-      ]);
+      const res = await fetch(`${MISTRAL_BASE_URL}/models`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: controller.signal,
+      });
       clearTimeout(timer);
-      planActive = hasActiveSubscription;
 
       if (!res.ok) {
+        if (res.status === 401 || res.status === 402 || res.status === 403) {
+          planActive = false;
+        }
         catalogHealthy = false;
         catalogErrorMessage = `Mistral AI retornou HTTP ${res.status} ao listar modelos.`;
         return {
@@ -234,18 +206,7 @@ export async function fetchMistralModels(forceRefresh = false): Promise<{
         };
       }
 
-      if (!hasActiveSubscription) {
-        cachedCatalog = [];
-        cachedCatalogAt = Date.now();
-        catalogHealthy = true;
-        catalogErrorMessage = 'Conta Mistral AI sem assinatura ou orçamento ativo (HTTP 402).';
-        return {
-          ok: true,
-          planActive: false,
-          models: [],
-          errorMessage: catalogErrorMessage,
-        };
-      }
+      planActive = true;
 
       const payload = (await res.json()) as { data?: RawMistralModel[] };
       const rawList = Array.isArray(payload?.data) ? payload.data : [];
@@ -322,10 +283,8 @@ async function postMistralCompletion(params: {
   maxTokens: number;
   useResponseFormat: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<{ ok: true; data: MistralChatResponse } | { ok: false; status: number; errorBody: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
-
   const bodyPayload: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
@@ -335,46 +294,59 @@ async function postMistralCompletion(params: {
     bodyPayload.response_format = { type: 'json_object' };
   }
 
-  try {
-    const res = await withMistralSlot(() =>
-      fetch(`${MISTRAL_BASE_URL}/chat/completions`, {
+  return await withMistralSlot(async () => {
+    if (params.signal?.aborted) {
+      const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+      cancelErr.name = 'AbortError';
+      cancelErr.statusCode = 499;
+      throw cancelErr;
+    }
+
+    const abortScope = createRequestAbortScope(params.timeoutMs, params.signal);
+    try {
+      const res = await fetch(`${MISTRAL_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${params.apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(bodyPayload),
-        signal: controller.signal,
-      }),
-    );
+        signal: abortScope.signal,
+      });
 
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      let errorBody = '';
-      try {
-        const jsonErr = (await res.json()) as { message?: string; error?: { message?: string } };
-        errorBody = jsonErr?.error?.message || jsonErr?.message || JSON.stringify(jsonErr);
-      } catch {
-        errorBody = await res.text();
+      if (!res.ok) {
+        let errorBody = '';
+        try {
+          const jsonErr = (await res.json()) as { message?: string; error?: { message?: string } };
+          errorBody = jsonErr?.error?.message || jsonErr?.message || JSON.stringify(jsonErr);
+        } catch {
+          errorBody = await res.text();
+        }
+        return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
       }
-      return { ok: false, status: res.status, errorBody: redactSecretsFromText(errorBody) };
-    }
 
-    const data = (await res.json()) as MistralChatResponse;
-    return { ok: true, data };
-  } catch (err: unknown) {
-    clearTimeout(timer);
-    const errObj = err as Error & { name?: string };
-    if (errObj?.name === 'AbortError') {
-      const timeoutErr = new Error(
-        `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (Mistral AI).`,
-      ) as Error & { statusCode?: number };
-      timeoutErr.statusCode = 504;
-      throw timeoutErr;
+      const data = (await res.json()) as MistralChatResponse;
+      return { ok: true, data };
+    } catch (err: unknown) {
+      const errObj = err as Error & { name?: string };
+      if (abortScope.wasCancelled()) {
+        const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+        cancelErr.name = 'AbortError';
+        cancelErr.statusCode = 499;
+        throw cancelErr;
+      }
+      if (abortScope.didTimeout() || errObj?.name === 'AbortError') {
+        const timeoutErr = new Error(
+          `Tempo limite excedido (${Math.round(params.timeoutMs / 1000)}s) ao consultar ${params.model} (Mistral AI).`,
+        ) as Error & { statusCode?: number };
+        timeoutErr.statusCode = 504;
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      abortScope.cleanup();
     }
-    throw err;
-  }
+  });
 }
 
 export async function callMistralChatCompletion(params: {
@@ -384,6 +356,7 @@ export async function callMistralChatCompletion(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<string> {
   const apiKey = getMistralApiKey();
   if (!apiKey) {
@@ -416,9 +389,10 @@ export async function callMistralChatCompletion(params: {
         maxTokens: attemptMaxTokens,
         useResponseFormat,
         timeoutMs,
+        signal: params.signal,
       });
     } catch (err) {
-      if (isTransientNetworkError(err)) {
+      if (!params.signal?.aborted && isTransientNetworkError(err)) {
         await delayMs(750);
         return await postMistralCompletion({
           apiKey,
@@ -427,6 +401,7 @@ export async function callMistralChatCompletion(params: {
           maxTokens: attemptMaxTokens,
           useResponseFormat,
           timeoutMs,
+          signal: params.signal,
         });
       }
       throw err;
@@ -480,6 +455,7 @@ export async function generateMistralJson<T>(params: {
   schema?: Record<string, unknown>;
   timeoutMs?: number;
   maxTokens?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   const rawText = await callMistralChatCompletion(params);
   return safeParseModelJson<T>(rawText);

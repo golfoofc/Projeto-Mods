@@ -9,19 +9,10 @@ export type StudioSection =
   | 'export'
   | 'docs'
   | 'settings'
-  | 'profile-duo';
+  | 'profile-duo'
+  | 'community';
 
-export type ProjectTemplateId =
-  | 'empty'
-  | 'entity'
-  | 'block'
-  | 'item'
-  | 'biome'
-  | 'structure'
-  | 'recipe'
-  | 'resource-pack'
-  | 'behavior-pack'
-  | 'complete-addon';
+export type ProjectTemplateId = string;
 
 export interface ProjectFile {
   path: string;
@@ -214,6 +205,12 @@ export interface AIProjectPlan {
     path: string;
     identifier: string;
     description: string;
+  };
+  showcase?: {
+    subjectPath?: string;
+    subjectType?: 'entity' | 'block' | 'item';
+    scenery?: 'ocean' | 'nether_fire' | 'forest_meadow' | 'cave_crystal' | 'end_void' | 'snow_ice' | 'sky_sunset';
+    reason?: string;
   };
   modelUsed?: string;
 }

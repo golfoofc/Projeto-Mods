@@ -3,6 +3,7 @@ import {
   Bell,
   CheckCircle2,
   Loader2,
+  LogOut,
   MessageSquare,
   Search,
   UserPlus,
@@ -29,7 +30,8 @@ interface ProfileNotificationsViewProps {
 }
 
 export const ProfileNotificationsView: React.FC<ProfileNotificationsViewProps> = ({ activeProject }) => {
-  const { user, profile } = useAuth();
+  const { user, profile, signOut } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'profile' | 'duo' | 'notifications'>('duo');
   const [searchQuery, setSearchQuery] = useState('');
@@ -440,14 +442,30 @@ export const ProfileNotificationsView: React.FC<ProfileNotificationsViewProps> =
                 {(user?.displayName || user?.email || 'MG').charAt(0).toUpperCase()}
               </div>
             )}
-            <div>
+            <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-400">
                 <DolphinIcon className="h-4 w-4 text-sky-400" />
                 <span>Membro Verificado Mods Golfo</span>
               </div>
-              <h2 className="text-lg font-bold text-slate-100">{user?.displayName || profile?.fullName || 'Criador Mods Golfo'}</h2>
-              <div className="text-xs text-slate-400">{user?.email}</div>
+              <h2 className="text-lg font-bold text-slate-100 truncate">{user?.displayName || profile?.fullName || 'Criador Mods Golfo'}</h2>
+              <div className="text-xs text-slate-400 truncate">{user?.email}</div>
             </div>
+            <button
+              type="button"
+              disabled={signingOut}
+              onClick={async () => {
+                setSigningOut(true);
+                try {
+                  await signOut();
+                } finally {
+                  setSigningOut(false);
+                }
+              }}
+              className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-gradient-to-r from-rose-500/15 to-rose-600/20 px-4 py-2.5 text-xs font-bold text-rose-200 transition-all hover:border-rose-400 hover:from-rose-500/25 hover:to-rose-600/30 hover:scale-[1.02] active:scale-[0.98] cursor-pointer disabled:opacity-50 shrink-0 shadow-lg shadow-rose-950/30"
+            >
+              {signingOut ? <Loader2 className="h-4 w-4 animate-spin text-rose-300" /> : <LogOut className="h-4 w-4 text-rose-300" />}
+              <span>Sair da Conta</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">

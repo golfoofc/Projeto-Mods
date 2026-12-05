@@ -599,21 +599,30 @@ export const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         </div>
 
         {/* Pinned Bottom Options & Footer */}
-        {onToggleAllowFallback && (
-          <div className="shrink-0 border-t border-[#232B3B] bg-[#0E131C]/80 px-4 py-2.5 sm:px-6">
-            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-300">
-              <input
-                type="checkbox"
-                checked={allowFallback}
-                onChange={(e) => onToggleAllowFallback(e.target.checked)}
-                className="h-4 w-4 shrink-0 rounded border-[#232B3B] bg-[#0B0E14] accent-emerald-500"
-              />
-              <span>
-                Trocar automaticamente para outro modelo disponível da Golfo AI se o selecionado falhar ou atingir limite
-              </span>
-            </label>
-          </div>
-        )}
+        {onToggleAllowFallback && (() => {
+          const hasCustomByok = localApiMode !== 'mods_golfo' && Boolean(localCustomKey.trim());
+          return (
+            <div className="shrink-0 border-t border-[#232B3B] bg-[#0E131C]/80 px-4 py-2.5 sm:px-6 space-y-1">
+              <label className={`flex items-center gap-2.5 text-xs ${hasCustomByok ? 'cursor-not-allowed text-slate-500' : 'cursor-pointer text-slate-300'}`}>
+                <input
+                  type="checkbox"
+                  disabled={hasCustomByok}
+                  checked={hasCustomByok ? false : allowFallback}
+                  onChange={(e) => onToggleAllowFallback(e.target.checked)}
+                  className="h-4 w-4 shrink-0 rounded border-[#232B3B] bg-[#0B0E14] accent-emerald-500 disabled:opacity-50"
+                />
+                <span>
+                  Trocar automaticamente para outro modelo disponível da Golfo AI se o selecionado falhar ou atingir limite
+                </span>
+              </label>
+              {hasCustomByok && (
+                <p className="pl-6 text-[11px] text-amber-300/90">
+                  Chave própria (BYOK) ativa: o fallback automático para servidores compartilhados da Golfo AI permanece desativado para garantir isolamento total.
+                </p>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#232B3B] bg-[#10151F] px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-center gap-2.5">

@@ -1,6 +1,6 @@
-import type { AttachedFile, ProjectFile } from '../types/addon';
-import { inferMimeType, normalizeProjectPath } from './pathUtils';
-import { generateUuid } from './uuid';
+import type { AttachedFile, ProjectFile } from '../types/addon.ts';
+import { inferMimeType, normalizeProjectPath } from './pathUtils.ts';
+import { generateUuid } from './uuid.ts';
 
 /**
  * Lê um objeto File do navegador e converte em AttachedFile,

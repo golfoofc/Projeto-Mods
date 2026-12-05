@@ -21,15 +21,24 @@ import {
 } from './server/geminiService.ts';
 import { redactSecretsFromText } from './server/geminiHelpers.ts';
 import {
+  extractFirebaseIdTokenFromReq,
+  isVerifiedAdminEmail,
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseUser,
+} from './server/firebaseAuthService.ts';
+import {
   activateServerReformaState,
+  claimInitialGolfoCode,
   clearServerSuspension,
   deactivateServerReformaState,
   extractBearerToken,
   extractNetworkIdentityFromRequest,
+  extractTrustedClientIpFromRequest,
   getActiveBanForContext,
   getServerReformaState,
   GOLFO_SESSION_TTL_MS,
   GOLFO_SUSPENSION_DURATION_MS,
+  isGolfoCodeConfigured,
   issueGolfoSessionToken,
   listActiveAccessBans,
   recordAccessBan,
@@ -97,8 +106,130 @@ function handleAiError(res: express.Response, err: unknown) {
 async function startServer() {
   const app = express();
 
+  const verifiedFirebaseUsers = new WeakMap<express.Request, VerifiedFirebaseUser>();
+
+  function getVerifiedUser(req: express.Request): VerifiedFirebaseUser | undefined {
+    return verifiedFirebaseUsers.get(req);
+  }
+
+  function createRateLimiter(options: { windowMs: number; maxAttempts: number; maxEntries?: number }) {
+    const entries = new Map<string, { count: number; resetAt: number }>();
+    const maxEntries = options.maxEntries ?? 5000;
+
+    const prune = (now: number) => {
+      for (const [k, v] of entries.entries()) {
+        if (v.resetAt <= now) entries.delete(k);
+      }
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    };
+
+    return {
+      isLimited(key: string, now = Date.now()): { limited: boolean; retryAfterSec: number } {
+        prune(now);
+        const existing = entries.get(key);
+        if (!existing || existing.resetAt <= now) {
+          return { limited: false, retryAfterSec: 0 };
+        }
+        if (existing.count >= options.maxAttempts) {
+          return {
+            limited: true,
+            retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+          };
+        }
+        return { limited: false, retryAfterSec: 0 };
+      },
+      record(key: string, now = Date.now()): { count: number; limited: boolean; retryAfterSec: number } {
+        prune(now);
+        const existing = entries.get(key);
+        if (!existing || existing.resetAt <= now) {
+          entries.set(key, { count: 1, resetAt: now + options.windowMs });
+          return { count: 1, limited: false, retryAfterSec: 0 };
+        }
+        existing.count += 1;
+        return {
+          count: existing.count,
+          limited: existing.count > options.maxAttempts,
+          retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+        };
+      },
+      reset(key: string): void {
+        entries.delete(key);
+      },
+    };
+  }
+
+  const turnstileVerifyLimiter = createRateLimiter({ windowMs: 60_000, maxAttempts: 30 });
+  const golfoFailedCodeLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 5 });
+  const golfoSetupLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 10 });
+
+  async function requireVerifiedFirebaseUser(
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ): Promise<void> {
+    const idToken = extractFirebaseIdTokenFromReq(req);
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified.valid) {
+      res.status(verified.statusCode).json({
+        code: verified.statusCode === 403 ? 'EMAIL_NOT_VERIFIED' : 'AUTH_REQUIRED',
+        error: verified.error,
+      });
+      return;
+    }
+    verifiedFirebaseUsers.set(req, verified.user);
+    next();
+  }
+
+  async function requireVerifiedFirebaseAdmin(
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ): Promise<void> {
+    const idToken = extractFirebaseIdTokenFromReq(req);
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified.valid) {
+      res.status(verified.statusCode).json({
+        code: verified.statusCode === 403 ? 'EMAIL_NOT_VERIFIED' : 'AUTH_REQUIRED',
+        error: verified.error,
+      });
+      return;
+    }
+    if (!isVerifiedAdminEmail(verified.user.email)) {
+      res.status(403).json({
+        code: 'ADMIN_REQUIRED',
+        error: 'Acesso restrito ao desenvolvedor principal autorizado.',
+      });
+      return;
+    }
+    verifiedFirebaseUsers.set(req, verified.user);
+    next();
+  }
+
+  function extractGolfoSessionTokenFromReq(req: express.Request): string | null {
+    const headerToken = req.headers['x-golfo-session'];
+    if (typeof headerToken === 'string' && headerToken.trim()) {
+      return headerToken.trim();
+    }
+    const bearer = extractBearerToken(req.headers.authorization);
+    // Token Golfo é HMAC de 2 segmentos (payload.sig); tokens Firebase JWT têm 3 segmentos
+    if (bearer && bearer.split('.').length === 2) {
+      return bearer;
+    }
+    return null;
+  }
+
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '15mb' }));
 
   app.use('/api', (req, res, next) => {
@@ -115,7 +246,16 @@ async function startServer() {
         return;
       }
       try {
+        const decodedBytes = Buffer.byteLength(b64, 'base64');
+        if (decodedBytes > 15 * 1024 * 1024) {
+          res.status(413).json({ error: 'Payload decodificado excede o limite de 15MB.' });
+          return;
+        }
         const decodedText = Buffer.from(b64, 'base64').toString('utf8');
+        if (Buffer.byteLength(decodedText, 'utf8') > 15 * 1024 * 1024) {
+          res.status(413).json({ error: 'Conteúdo JSON decodificado excede o limite de 15MB.' });
+          return;
+        }
         const decodedJson: unknown = JSON.parse(decodedText);
         if (!decodedJson || typeof decodedJson !== 'object' || Array.isArray(decodedJson)) {
           res.status(400).json({ error: 'Formato de dados da requisição inválido.' });
@@ -153,6 +293,10 @@ async function startServer() {
     res.status(200).json({ status: 'ok' });
   });
 
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({ status: 'ok' });
+  });
+
   app.get('/api/security/turnstile/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
@@ -163,6 +307,18 @@ async function startServer() {
   });
 
   app.post('/api/security/turnstile/verify', async (req, res) => {
+    const clientIp = extractTrustedClientIpFromRequest(req);
+    const rateCheck = turnstileVerifyLimiter.record(clientIp);
+    if (rateCheck.limited) {
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+      res.status(429).json({
+        verified: false,
+        code: 'RATE_LIMITED',
+        error: 'Muitas tentativas de verificação Turnstile. Aguarde alguns segundos.',
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as { token?: unknown; action?: unknown };
     const actionRaw = typeof body.action === 'string' ? body.action.trim() : '';
     if (!SUPPORTED_TURNSTILE_ACTIONS.has(actionRaw as TurnstileProtectedAction)) {
@@ -175,6 +331,15 @@ async function startServer() {
     }
 
     const action = actionRaw as TurnstileProtectedAction;
+    let boundUid: string | undefined;
+    const maybeIdToken = extractFirebaseIdTokenFromReq(req);
+    if (maybeIdToken) {
+      const authRes = await verifyFirebaseIdToken(maybeIdToken);
+      if (authRes.valid) {
+        boundUid = authRes.user.uid;
+      }
+    }
+
     const verification = await verifyTurnstileTokenWithCloudflare({
       token: body.token,
       expectedAction: action,
@@ -192,7 +357,7 @@ async function startServer() {
       return;
     }
 
-    const clearance = issueTurnstileClearance(action, req);
+    const clearance = issueTurnstileClearance(action, req, boundUid);
     res.json({
       verified: true,
       configured: true,
@@ -204,7 +369,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/verify-onboarding', async (req, res) => {
+  app.post('/api/auth/verify-onboarding', requireVerifiedFirebaseUser, async (req, res) => {
+    const authUser = getVerifiedUser(req);
     const body = (req.body ?? {}) as {
       turnstileToken?: unknown;
       clearanceToken?: unknown;
@@ -243,6 +409,7 @@ async function startServer() {
         clearanceToken: rawProof,
         expectedScope: 'onboarding',
         req,
+        uid: authUser?.uid,
       });
       if (!proofCheck.valid) {
         res.status(proofCheck.statusCode).json({
@@ -315,34 +482,31 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/select-model', (req, res) => {
+  app.post('/api/ai/select-model', requireVerifiedFirebaseUser, (req, res) => {
     const { modelId, allowFallback } = req.body ?? {};
     if (modelId !== undefined && typeof modelId !== 'string') {
       res.status(400).json({ error: 'ID do modelo inválido.' });
       return;
     }
 
-    if (typeof allowFallback === 'boolean') {
-      setAllowModelFallback(allowFallback);
-    }
-
+    let selectedModel: string | null = null;
     let rejectedUnsupported = false;
     if (typeof modelId === 'string') {
       const trimmed = modelId.trim();
       if (!trimmed) {
-        setActiveModelOverride(null);
+        selectedModel = null;
       } else if (!isSupportedModelId(trimmed)) {
         rejectedUnsupported = true;
-        setActiveModelOverride(null);
+        selectedModel = null;
       } else {
-        setActiveModelOverride(trimmed);
+        selectedModel = trimmed;
       }
     }
 
     res.json({
       success: true,
-      activeModel: getActiveModelOverride(),
-      allowFallback: getAllowModelFallback(),
+      activeModel: selectedModel ?? getActiveModelOverride(),
+      allowFallback: typeof allowFallback === 'boolean' ? allowFallback : getAllowModelFallback(),
       rejectedUnsupported,
     });
   });
@@ -388,6 +552,7 @@ function extractClientApiConfig(req: express.Request): {
     action: AiJobAction,
     body: Record<string, unknown>,
     customConfig: { customApiKey?: string; customProvider?: string },
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const { customApiKey, customProvider } = customConfig;
 
@@ -408,6 +573,7 @@ function extractClientApiConfig(req: express.Request): {
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
         return { plan, modelUsed: plan.modelUsed };
       }
@@ -426,27 +592,49 @@ function extractClientApiConfig(req: express.Request): {
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
 
       case 'generate-files': {
-        const { prompt, plan, targetFiles, modelId, allowFallback } = body;
+        const { prompt, plan, targetFiles, existingFiles, contextFiles, binaryPaths, modelId, allowFallback } = body;
         if (!plan || !Array.isArray(targetFiles) || targetFiles.length === 0) {
           throw makeHttpError('Plano técnico e lista de arquivos alvo são obrigatórios.', 400);
         }
+        if (targetFiles.length > 24) {
+          throw makeHttpError('Máximo de 24 arquivos por requisição.', 400);
+        }
+        const sanitizeCtxArray = (arr: unknown, cap: number) =>
+          Array.isArray(arr)
+            ? arr
+                .filter(
+                  (f): f is { path: string; content: string } =>
+                    Boolean(f) &&
+                    typeof f === 'object' &&
+                    typeof (f as { path?: unknown }).path === 'string' &&
+                    typeof (f as { content?: unknown }).content === 'string',
+                )
+                .slice(0, cap)
+            : undefined;
         return await runDeveloperAgent({
           prompt: typeof prompt === 'string' ? prompt : '',
           plan: plan as Parameters<typeof runDeveloperAgent>[0]['plan'],
-          targetFiles: targetFiles.slice(0, 12) as Parameters<typeof runDeveloperAgent>[0]['targetFiles'],
+          targetFiles: targetFiles as Parameters<typeof runDeveloperAgent>[0]['targetFiles'],
+          existingFiles: sanitizeCtxArray(existingFiles, 30),
+          contextFiles: sanitizeCtxArray(contextFiles, 30),
+          binaryPaths: Array.isArray(binaryPaths)
+            ? binaryPaths.filter((p): p is string => typeof p === 'string').slice(0, 60)
+            : undefined,
           preferredModel: typeof modelId === 'string' ? modelId : undefined,
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
 
       case 'generate-texture': {
-        const { prompt, category, size, mode, bones, modelId, allowFallback } = body;
+        const { prompt, category, size, mode, bones, textureWidth, modelId, allowFallback } = body;
         if (typeof prompt !== 'string' || !prompt.trim()) {
           throw makeHttpError('Descrição da textura é obrigatória.', 400);
         }
@@ -459,16 +647,19 @@ function extractClientApiConfig(req: express.Request): {
           category === 'pack_icon'
             ? category
             : 'item';
+        const parsedTexW = Number(textureWidth);
         return await runTextureAgent({
           prompt: prompt.trim().slice(0, 1500),
           category: validCat,
           size: validSize,
           mode: mode === 'hd-image' ? 'hd-image' : 'pixel-art',
           bones: Array.isArray(bones) ? (bones as Parameters<typeof runTextureAgent>[0]['bones']) : undefined,
+          textureWidth: Number.isFinite(parsedTexW) && parsedTexW >= 16 ? parsedTexW : undefined,
           preferredModel: typeof modelId === 'string' ? modelId : undefined,
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
 
@@ -488,6 +679,7 @@ function extractClientApiConfig(req: express.Request): {
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
 
@@ -525,6 +717,7 @@ function extractClientApiConfig(req: express.Request): {
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
 
@@ -577,22 +770,26 @@ function extractClientApiConfig(req: express.Request): {
           allowFallback: typeof allowFallback === 'boolean' ? allowFallback : undefined,
           customApiKey,
           customProvider,
+          signal,
         });
       }
     }
   }
 
   interface AiJobRecord {
+    ownerUid: string;
     status: 'running' | 'done' | 'error';
     result?: unknown;
     error?: string;
     statusCode?: number;
     createdAt: number;
     updatedAt: number;
+    abortController?: AbortController;
   }
 
   const aiJobs = new Map<string, AiJobRecord>();
   const AI_JOB_TTL_MS = 15 * 60 * 1000;
+  const MAX_AI_JOBS = 500;
 
   function pruneExpiredAiJobs() {
     const cutoff = Date.now() - AI_JOB_TTL_MS;
@@ -600,6 +797,20 @@ function extractClientApiConfig(req: express.Request): {
       if (rec.updatedAt < cutoff) {
         aiJobs.delete(id);
       }
+    }
+    while (aiJobs.size >= MAX_AI_JOBS) {
+      let evictKey: string | null = null;
+      for (const [id, rec] of aiJobs.entries()) {
+        if (rec.status !== 'running') {
+          evictKey = id;
+          break;
+        }
+      }
+      if (!evictKey) {
+        evictKey = aiJobs.keys().next().value ?? null;
+      }
+      if (!evictKey) break;
+      aiJobs.delete(evictKey);
     }
   }
 
@@ -659,6 +870,7 @@ function extractClientApiConfig(req: express.Request): {
       clearanceToken: rawProof,
       expectedScope: 'ai_generation',
       req,
+      uid: getVerifiedUser(req)?.uid,
     });
     if (!proofCheck.valid) {
       res.status(proofCheck.statusCode).json({
@@ -673,7 +885,8 @@ function extractClientApiConfig(req: express.Request): {
     next();
   }
 
-  app.post('/api/ai/jobs/start', requireAiTurnstileMiddleware, (req, res) => {
+  app.post('/api/ai/jobs/start', requireVerifiedFirebaseUser, (req, res) => {
+    const ownerUid = getVerifiedUser(req)!.uid;
     pruneExpiredAiJobs();
     const { action, payload } = (req.body ?? {}) as { action?: unknown; payload?: unknown };
     if (typeof action !== 'string' || !SUPPORTED_AI_JOB_ACTIONS.has(action as AiJobAction)) {
@@ -686,16 +899,22 @@ function extractClientApiConfig(req: express.Request): {
         : {};
     const jobId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const now = Date.now();
+    const abortController = new AbortController();
     aiJobs.set(jobId, {
+      ownerUid,
       status: 'running',
       createdAt: now,
       updatedAt: now,
+      abortController,
     });
 
     const customConfig = extractClientApiConfig(req);
-    void runAiAction(action as AiJobAction, bodyObj, customConfig)
+    void runAiAction(action as AiJobAction, bodyObj, customConfig, abortController.signal)
       .then((result) => {
+        const current = aiJobs.get(jobId);
+        if (current && current.status !== 'running') return;
         aiJobs.set(jobId, {
+          ownerUid,
           status: 'done',
           result,
           createdAt: now,
@@ -703,8 +922,11 @@ function extractClientApiConfig(req: express.Request): {
         });
       })
       .catch((err: unknown) => {
+        const current = aiJobs.get(jobId);
+        if (current && current.status !== 'running') return;
         const errorObj = err as Error & { statusCode?: number; status?: number };
         aiJobs.set(jobId, {
+          ownerUid,
           status: 'error',
           error: redactSecretsFromText(
             errorObj?.message || 'Erro interno ao processar requisição de IA.',
@@ -718,11 +940,16 @@ function extractClientApiConfig(req: express.Request): {
     res.status(202).json({ jobId, status: 'running' });
   });
 
-  app.get('/api/ai/jobs/:jobId', (req, res) => {
+  app.get('/api/ai/jobs/:jobId', requireVerifiedFirebaseUser, (req, res) => {
+    const ownerUid = getVerifiedUser(req)!.uid;
     pruneExpiredAiJobs();
     const job = aiJobs.get(req.params.jobId);
     if (!job) {
       res.status(404).json({ error: 'Tarefa de IA não encontrada ou expirada.' });
+      return;
+    }
+    if (job.ownerUid !== ownerUid) {
+      res.status(403).json({ error: 'Você não tem permissão para consultar esta tarefa.' });
       return;
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -733,72 +960,136 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/ai/plan', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('plan', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
+  app.post('/api/ai/jobs/:jobId/cancel', requireVerifiedFirebaseUser, (req, res) => {
+    const ownerUid = getVerifiedUser(req)!.uid;
+    pruneExpiredAiJobs();
+    const job = aiJobs.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tarefa de IA não encontrada ou expirada.' });
+      return;
     }
+    if (job.ownerUid !== ownerUid) {
+      res.status(403).json({ error: 'Você não tem permissão para cancelar esta tarefa.' });
+      return;
+    }
+    if (job.status === 'running') {
+      job.abortController?.abort(new Error('Cancelled by client'));
+      aiJobs.set(req.params.jobId, {
+        ownerUid,
+        status: 'error',
+        error: 'Operação cancelada pelo usuário.',
+        statusCode: 499,
+        createdAt: job.createdAt,
+        updatedAt: Date.now(),
+      });
+    }
+    res.json({ cancelled: true });
   });
 
-  app.post('/api/ai/generate-model', requireAiTurnstileMiddleware, async (req, res) => {
+  async function runDirectAiRoute(
+    action: AiJobAction,
+    req: express.Request,
+    res: express.Response,
+  ): Promise<void> {
+    const abortController = new AbortController();
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort(new Error('Client connection closed'));
+      }
+    };
+    res.on('close', onResClose);
     try {
-      const result = await runAiAction('generate-model', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
+      const result = await runAiAction(
+        action,
+        (req.body ?? {}) as Record<string, unknown>,
+        extractClientApiConfig(req),
+        abortController.signal,
+      );
+      if (!res.headersSent) {
+        res.json(result);
+      }
     } catch (err) {
-      handleAiError(res, err);
+      if (!res.headersSent) {
+        handleAiError(res, err);
+      }
+    } finally {
+      res.off('close', onResClose);
     }
-  });
+  }
 
-  app.post('/api/ai/generate-files', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('generate-files', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
-    }
-  });
+  app.post('/api/ai/plan', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('plan', req, res),
+  );
 
-  app.post('/api/ai/generate-texture', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('generate-texture', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
-    }
-  });
+  app.post('/api/ai/generate-model', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('generate-model', req, res),
+  );
 
-  app.post('/api/ai/validate-optimize', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('validate-optimize', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
-    }
-  });
+  app.post('/api/ai/generate-files', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('generate-files', req, res),
+  );
 
-  app.post('/api/ai/file-assist', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('file-assist', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
-    }
-  });
+  app.post('/api/ai/generate-texture', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('generate-texture', req, res),
+  );
 
-  app.post('/api/ai/progression', requireAiTurnstileMiddleware, async (req, res) => {
-    try {
-      const result = await runAiAction('progression', (req.body ?? {}) as Record<string, unknown>, extractClientApiConfig(req));
-      res.json(result);
-    } catch (err) {
-      handleAiError(res, err);
-    }
-  });
+  app.post('/api/ai/validate-optimize', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('validate-optimize', req, res),
+  );
+
+  app.post('/api/ai/file-assist', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('file-assist', req, res),
+  );
+
+  app.post('/api/ai/progression', requireVerifiedFirebaseUser, (req, res) =>
+    runDirectAiRoute('progression', req, res),
+  );
 
   // =====================================================================
   // Área Golfo (Desenvolvedor) & Sistema Global de Reformas
   // =====================================================================
+
+  app.get('/api/golfo/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      codeConfigured: isGolfoCodeConfigured(),
+      serverNowMs: Date.now(),
+    });
+  });
+
+  app.post('/api/golfo/setup-code', requireVerifiedFirebaseAdmin, (req, res) => {
+    const clientIp = extractTrustedClientIpFromRequest(req);
+    const limit = golfoSetupLimiter.record(clientIp);
+    if (limit.limited) {
+      res.setHeader('Retry-After', String(limit.retryAfterSec));
+      res.status(429).json({ error: 'Muitas tentativas de configuração inicial. Aguarde.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { code?: unknown };
+    const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+    const claimed = claimInitialGolfoCode(rawCode);
+    if (!claimed.ok) {
+      res.status(isGolfoCodeConfigured() ? 409 : 400).json({ error: claimed.error });
+      return;
+    }
+
+    const authUser = getVerifiedUser(req)!;
+    const nowMs = Date.now();
+    const session = issueGolfoSessionToken(
+      { uid: authUser.uid, email: authUser.email },
+      GOLFO_SESSION_TTL_MS,
+      nowMs,
+    );
+    res.json({
+      configured: true,
+      authorized: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      durationMinutes: 30,
+      serverNowMs: nowMs,
+    });
+  });
 
   app.get('/api/golfo/network-context', (req, res) => {
     const net = extractNetworkIdentityFromRequest(req);
@@ -810,7 +1101,29 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/golfo/verify-code', (req, res) => {
+  app.post('/api/golfo/verify-code', async (req, res) => {
+    if (!isGolfoCodeConfigured()) {
+      res.status(503).json({
+        authorized: false,
+        code: 'GOLFO_CODE_NOT_CONFIGURED',
+        error:
+          'O código da Área Golfo ainda não foi configurado no servidor. O administrador principal pode defini-lo agora.',
+      });
+      return;
+    }
+
+    const clientIp = extractTrustedClientIpFromRequest(req);
+    let uid: string | undefined;
+    let email: string | undefined;
+    const maybeIdToken = extractFirebaseIdTokenFromReq(req);
+    if (maybeIdToken) {
+      const authRes = await verifyFirebaseIdToken(maybeIdToken);
+      if (authRes.valid) {
+        uid = authRes.user.uid;
+        email = authRes.user.email;
+      }
+    }
+
     const body = (req.body ?? {}) as {
       code?: unknown;
       uid?: unknown;
@@ -819,12 +1132,24 @@ function extractClientApiConfig(req: express.Request): {
       deviceFingerprint?: unknown;
     };
     const code = typeof body.code === 'string' ? body.code.trim() : '';
-    const uid = typeof body.uid === 'string' ? body.uid.trim() : undefined;
-    const email = typeof body.email === 'string' ? body.email.trim() : undefined;
+    if (!uid && typeof body.uid === 'string' && body.uid.trim()) uid = body.uid.trim();
+    if (!email && typeof body.email === 'string' && body.email.trim()) email = body.email.trim();
     const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : undefined;
     const deviceFingerprint =
       typeof body.deviceFingerprint === 'string' ? body.deviceFingerprint.trim() : undefined;
     const net = extractNetworkIdentityFromRequest(req);
+
+    const limiterKey = `${clientIp}:${uid || 'anon'}`;
+    const limited = golfoFailedCodeLimiter.isLimited(limiterKey);
+    if (limited.limited) {
+      res.setHeader('Retry-After', String(limited.retryAfterSec));
+      res.status(429).json({
+        authorized: false,
+        code: 'RATE_LIMITED',
+        error: 'Muitas tentativas incorretas na Área Golfo. Aguarde alguns minutos antes de tentar novamente.',
+      });
+      return;
+    }
 
     if (!code) {
       res.status(400).json({ error: 'Digite o código de acesso da Área Golfo.' });
@@ -833,6 +1158,7 @@ function extractClientApiConfig(req: express.Request): {
 
     const nowMs = Date.now();
     if (!verifyGolfoCode(code)) {
+      golfoFailedCodeLimiter.record(limiterKey, nowMs);
       const reason = 'Tentativa não autorizada com código incorreto na Área Golfo.';
       const suspension = recordServerSuspension({ uid, email, reason, nowMs });
       res.status(401).json({
@@ -847,6 +1173,7 @@ function extractClientApiConfig(req: express.Request): {
       return;
     }
 
+    golfoFailedCodeLimiter.reset(limiterKey);
     clearServerSuspension({
       uid,
       email,
@@ -865,8 +1192,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.get('/api/golfo/session', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.get('/api/golfo/session', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ valid: false, error: 'Sessão da Área Golfo expirada ou inválida.' });
@@ -926,8 +1253,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.get('/api/golfo/bans', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.get('/api/golfo/bans', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ error: 'Sessão da Área Golfo expirada ou não autorizada.' });
@@ -940,8 +1267,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/golfo/ban', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/golfo/ban', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ error: 'Sessão da Área Golfo expirada. Digite o código novamente.' });
@@ -967,7 +1294,7 @@ function extractClientApiConfig(req: express.Request): {
       return;
     }
     const targetEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : undefined;
-    if (scope === 'account' && targetEmail === 'dacielchernhakjesus@gmail.com') {
+    if (scope === 'account' && targetEmail && isVerifiedAdminEmail(targetEmail)) {
       res.status(400).json({ error: 'Não é permitido bloquear a conta principal do desenvolvedor.' });
       return;
     }
@@ -1008,8 +1335,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/golfo/unban', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/golfo/unban', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ error: 'Sessão da Área Golfo expirada. Digite o código novamente.' });
@@ -1048,8 +1375,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/golfo/suspension-clear', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/golfo/suspension-clear', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ error: 'Sessão da Área Golfo expirada. Digite o código novamente.' });
@@ -1083,8 +1410,8 @@ function extractClientApiConfig(req: express.Request): {
     });
   });
 
-  app.post('/api/golfo/reforma/activate', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/golfo/reforma/activate', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({ error: 'Sessão da Área Golfo expirada ou não autorizada.' });
@@ -1106,8 +1433,8 @@ function extractClientApiConfig(req: express.Request): {
     res.json({ success: true, reforma });
   });
 
-  app.post('/api/golfo/reforma/verify-off', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/golfo/reforma/verify-off', requireVerifiedFirebaseAdmin, (req, res) => {
+    const token = extractGolfoSessionTokenFromReq(req);
     const verified = verifyGolfoSessionToken(token);
     if (!verified.valid) {
       res.status(401).json({

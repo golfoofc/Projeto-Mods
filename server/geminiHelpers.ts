@@ -665,3 +665,50 @@ export function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface RequestAbortScope {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  wasCancelled: () => boolean;
+  cleanup: () => void;
+}
+
+export function createRequestAbortScope(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): RequestAbortScope {
+  const controller = new AbortController();
+  let timedOut = false;
+  let cancelled = Boolean(externalSignal?.aborted);
+
+  const onExternalAbort = () => {
+    cancelled = true;
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      timedOut = true;
+      controller.abort(new Error(`Timeout after ${timeoutMs}ms`));
+    }
+  }, timeoutMs);
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    wasCancelled: () => cancelled || Boolean(externalSignal?.aborted),
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}

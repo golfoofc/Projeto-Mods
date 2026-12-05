@@ -1,4 +1,5 @@
 import type { ConversationFileDelta } from '../src/types/addon.ts';
+import { mergeCatalogContent } from '../src/utils/bedrockAddonRepair.ts';
 import { isUnsafePath, normalizeProjectPath, slugifyIdentifier } from '../src/utils/pathUtils.ts';
 import { generateDistinctUuids } from '../src/utils/uuid.ts';
 
@@ -350,7 +351,7 @@ world.afterEvents.playerSpawn.subscribe((event) => {
             ? (parsedManifest.dependencies as Array<Record<string, unknown>>)
             : [];
           if (!deps.some((d) => d.module_name === '@minecraft/server')) {
-            deps.push({ module_name: '@minecraft/server', version: '1.14.0' });
+            deps.push({ module_name: '@minecraft/server', version: '1.18.0' });
           }
           parsedManifest.dependencies = deps;
           fileChanges.push({
@@ -384,12 +385,42 @@ world.afterEvents.playerSpawn.subscribe((event) => {
       'expansion_block',
     );
     const blockId = `${ns}:${slug}`;
+    const existingTerrain = params.existingFiles.find(
+      (f) => f.path === 'resource_pack/textures/terrain_texture.json',
+    );
+    const mergedTerrain = mergeCatalogContent(
+      'resource_pack/textures/terrain_texture.json',
+      existingTerrain?.content,
+      JSON.stringify(
+        {
+          resource_pack_name: ns,
+          texture_name: 'atlas.terrain',
+          padding: 8,
+          num_mip_levels: 4,
+          texture_data: {
+            [`${ns}_${slug}`]: { textures: `textures/blocks/${slug}` },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const existingLang = params.existingFiles.find(
+      (f) => f.path === 'resource_pack/texts/pt_BR.lang',
+    );
+    const mergedLang = mergeCatalogContent(
+      'resource_pack/texts/pt_BR.lang',
+      existingLang?.content,
+      `tile.${blockId}.name=${slug.replace(/_/g, ' ')}\n`,
+    );
     return {
       reply: `Criei o novo bloco ${blockId} compatível com Bedrock ${ver} e registrei a textura no terrain_texture.json.`,
       fileChanges: [
         {
           path: `behavior_pack/blocks/${slug}.json`,
-          action: 'create',
+          action: params.existingFiles.some((f) => f.path === `behavior_pack/blocks/${slug}.json`)
+            ? 'update'
+            : 'create',
           content: JSON.stringify(
             {
               format_version: ver,
@@ -414,23 +445,15 @@ world.afterEvents.playerSpawn.subscribe((event) => {
         },
         {
           path: 'resource_pack/textures/terrain_texture.json',
-          action: params.existingFiles.some((f) => f.path === 'resource_pack/textures/terrain_texture.json')
-            ? 'update'
-            : 'create',
-          content: JSON.stringify(
-            {
-              resource_pack_name: ns,
-              texture_name: 'atlas.terrain',
-              padding: 8,
-              num_mip_levels: 4,
-              texture_data: {
-                [`${ns}_${slug}`]: { textures: `textures/blocks/${slug}` },
-              },
-            },
-            null,
-            2,
-          ),
-          explanation: 'Mapeamento de textura de bloco atualizado.',
+          action: existingTerrain ? 'update' : 'create',
+          content: mergedTerrain,
+          explanation: 'Mapeamento de textura de bloco atualizado preservando entradas existentes.',
+        },
+        {
+          path: 'resource_pack/texts/pt_BR.lang',
+          action: existingLang ? 'update' : 'create',
+          content: mergedLang,
+          explanation: 'Nome do bloco adicionado à tradução pt_BR.',
         },
       ],
       texturesToGenerate: [
@@ -456,13 +479,41 @@ world.afterEvents.playerSpawn.subscribe((event) => {
   );
   const itemId = `${ns}:${itemSlug}`;
   const isWeapon = lower.includes('espada') || lower.includes('dano') || lower.includes('arma');
+  const existingItemTex = params.existingFiles.find(
+    (f) => f.path === 'resource_pack/textures/item_texture.json',
+  );
+  const mergedItemTex = mergeCatalogContent(
+    'resource_pack/textures/item_texture.json',
+    existingItemTex?.content,
+    JSON.stringify(
+      {
+        resource_pack_name: ns,
+        texture_name: 'atlas.items',
+        texture_data: {
+          [`${ns}_${itemSlug}`]: { textures: `textures/items/${itemSlug}` },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  const existingLang = params.existingFiles.find(
+    (f) => f.path === 'resource_pack/texts/pt_BR.lang',
+  );
+  const mergedLang = mergeCatalogContent(
+    'resource_pack/texts/pt_BR.lang',
+    existingLang?.content,
+    `item.${itemId}.name=${itemSlug.replace(/_/g, ' ')}\n`,
+  );
 
   return {
     reply: `Adicionei o novo item ${itemId} com receita na bancada de trabalho e textura 16x16 compatível com Minecraft Bedrock ${ver}.`,
     fileChanges: [
       {
         path: `behavior_pack/items/${itemSlug}.json`,
-        action: 'create',
+        action: params.existingFiles.some((f) => f.path === `behavior_pack/items/${itemSlug}.json`)
+          ? 'update'
+          : 'create',
         content: JSON.stringify(
           {
             format_version: ver,
@@ -470,6 +521,7 @@ world.afterEvents.playerSpawn.subscribe((event) => {
               description: { identifier: itemId, menu_category: { category: isWeapon ? 'equipment' : 'items' } },
               components: {
                 'minecraft:icon': `${ns}_${itemSlug}`,
+                'minecraft:display_name': { value: `item.${itemId}.name` },
                 'minecraft:max_stack_size': isWeapon ? 1 : 16,
                 ...(isWeapon ? { 'minecraft:damage': { value: 8 } } : {}),
               },
@@ -482,7 +534,9 @@ world.afterEvents.playerSpawn.subscribe((event) => {
       },
       {
         path: `behavior_pack/recipes/${itemSlug}.json`,
-        action: 'create',
+        action: params.existingFiles.some((f) => f.path === `behavior_pack/recipes/${itemSlug}.json`)
+          ? 'update'
+          : 'create',
         content: JSON.stringify(
           {
             format_version: '1.20.10',
@@ -494,6 +548,7 @@ world.afterEvents.playerSpawn.subscribe((event) => {
                 '#': { item: 'minecraft:diamond' },
                 S: { item: 'minecraft:stick' },
               },
+              unlock: [{ item: 'minecraft:diamond' }],
               result: { item: itemId, count: 1 },
             },
           },
@@ -504,21 +559,15 @@ world.afterEvents.playerSpawn.subscribe((event) => {
       },
       {
         path: 'resource_pack/textures/item_texture.json',
-        action: params.existingFiles.some((f) => f.path === 'resource_pack/textures/item_texture.json')
-          ? 'update'
-          : 'create',
-        content: JSON.stringify(
-          {
-            resource_pack_name: ns,
-            texture_name: 'atlas.items',
-            texture_data: {
-              [`${ns}_${itemSlug}`]: { textures: `textures/items/${itemSlug}` },
-            },
-          },
-          null,
-          2,
-        ),
-        explanation: 'Registro do ícone do item em item_texture.json.',
+        action: existingItemTex ? 'update' : 'create',
+        content: mergedItemTex,
+        explanation: 'Registro do ícone do item em item_texture.json preservando itens existentes.',
+      },
+      {
+        path: 'resource_pack/texts/pt_BR.lang',
+        action: existingLang ? 'update' : 'create',
+        content: mergedLang,
+        explanation: 'Nome do item adicionado à tradução pt_BR.',
       },
     ],
     texturesToGenerate: [

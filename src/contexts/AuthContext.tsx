@@ -17,12 +17,16 @@ import {
   setPendingDeveloperUnlockToken,
   subscribeToContextAccessBans,
   syncUserProfile,
+  testConnection,
   type SuspensionInfo,
   type UserProfileData,
 } from '../services/firebase.ts';
 import { checkServerSuspension, verifyGolfoAccessCode } from '../services/golfoClient.ts';
 import { getDeviceIdentity } from '../utils/deviceIdentity.ts';
-import { clearAiTurnstileProof } from '../utils/apiClient.ts';
+import {
+  clearAiTurnstileProof,
+  registerFirebaseAuthTokenGetter,
+} from '../utils/apiClient.ts';
 import {
   verifyOnboardingWithTurnstileOnServer,
   verifyTurnstileTokenOnServer,
@@ -245,10 +249,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [suspendedInfo]);
 
   useEffect(() => {
+    return registerFirebaseAuthTokenGetter(async () =>
+      auth.currentUser ? auth.currentUser.getIdToken() : null,
+    );
+  }, []);
+
+  useEffect(() => {
     let active = true;
     let profileUnsubscribe: (() => void) | undefined;
     let contextBansUnsubscribe: (() => void) | undefined;
     let periodicBanTimer: number | undefined;
+    let visibilityListener: (() => void) | undefined;
 
     const cleanupUserWatchers = () => {
       if (profileUnsubscribe) {
@@ -262,6 +273,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (periodicBanTimer !== undefined) {
         window.clearInterval(periodicBanTimer);
         periodicBanTimer = undefined;
+      }
+      if (visibilityListener && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', visibilityListener);
+        visibilityListener = undefined;
       }
     };
 
@@ -310,6 +325,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           setUser(currentUser);
+          void testConnection();
           let syncedSuccessfully = false;
           try {
             const synced = await Promise.race<UserProfileData | null>([
@@ -331,6 +347,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 includeDevice: true,
               });
               setSuspendedInfo(null);
+              if (synced.onboardingCompleted) {
+                try {
+                  window.localStorage.setItem(`mods_golfo_onboarding_${currentUser.uid}`, 'true');
+                } catch {
+                  // ignore
+                }
+              }
               setProfile(synced);
               setProfileChecked(true);
             }
@@ -372,6 +395,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 await enforceSuspension(snapSusp);
                 return;
               }
+              if (nextProfile?.onboardingCompleted) {
+                try {
+                  window.localStorage.setItem(`mods_golfo_onboarding_${currentUser.uid}`, 'true');
+                } catch {
+                  // ignore
+                }
+              }
               setProfile(nextProfile);
               setProfileChecked(true);
             },
@@ -398,7 +428,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
           );
 
-          periodicBanTimer = window.setInterval(async () => {
+          const runSuspensionCheckNow = async () => {
             if (!active) return;
             const latest = await checkServerSuspension({
               uid: currentUser.uid,
@@ -423,7 +453,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 deviceLabel: latest.deviceLabel || identity?.deviceLabel,
               });
             }
+          };
+
+          periodicBanTimer = window.setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            void runSuspensionCheckNow();
           }, 15000);
+
+          if (typeof document !== 'undefined') {
+            visibilityListener = () => {
+              if (!document.hidden && active) {
+                void runSuspensionCheckNow();
+              }
+            };
+            document.addEventListener('visibilitychange', visibilityListener);
+          }
 
           if (active) setLoading(false);
         } else {
@@ -546,12 +590,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setError(null);
     try {
       clearAiTurnstileProof();
-      await logoutUser();
+      setUser(null);
       setProfile(null);
+      setProfileChecked(false);
+      try {
+        await logoutUser();
+      } catch (logoutErr) {
+        console.warn('[Mods Golfo Auth] Erro secundário no logout Firebase:', logoutErr);
+      }
     } catch (err: unknown) {
+      setUser(null);
+      setProfile(null);
+      setProfileChecked(false);
       const message = formatFriendlyFirebaseError(err, 'Falha ao encerrar sessão no Mods Golfo.');
       setError(message);
-      throw new Error(message);
     }
   };
 
@@ -572,6 +624,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await verifyOnboardingWithTurnstileOnServer(data);
       const { turnstileToken: _ignoredToken, ...profilePayload } = data;
       const savedProfile = await completeUserOnboarding(user, profilePayload);
+      try {
+        window.localStorage.setItem(`mods_golfo_onboarding_${user.uid}`, 'true');
+      } catch {
+        // ignore
+      }
       setProfile(savedProfile);
     } catch (err: unknown) {
       const message = formatFriendlyFirebaseError(err, 'Falha ao salvar dados de cadastro.');
@@ -582,8 +639,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearError = () => setError(null);
 
+  const isLocallyOnboarded = (uid: string) => {
+    try {
+      return window.localStorage.getItem(`mods_golfo_onboarding_${uid}`) === 'true';
+    } catch {
+      return false;
+    }
+  };
+
+  const isCompletedLocal = user ? isLocallyOnboarded(user.uid) : false;
   const needsOnboarding = Boolean(
-    user && !loading && profileChecked && (!profile || !profile.onboardingCompleted),
+    user &&
+      !loading &&
+      profileChecked &&
+      (!profile || !profile.onboardingCompleted) &&
+      !isCompletedLocal,
   );
 
   return (

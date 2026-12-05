@@ -23,6 +23,7 @@ import type {
   StudioSection,
 } from '../types/addon';
 import { PROJECT_TEMPLATES } from '../utils/projectTemplates';
+import { CustomSelect } from './common/CustomSelect';
 import { slugifyIdentifier } from '../utils/pathUtils';
 import {
   convertAttachmentToProjectFile,
@@ -338,44 +339,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="dash-proj-ver" className="block text-xs font-medium text-slate-300">
+                <label className="block text-xs font-medium text-slate-300 mb-1">
                   Minecraft Bedrock alvo
                 </label>
-                <select
-                  id="dash-proj-ver"
+                <CustomSelect
+                  ariaLabel="Minecraft Bedrock alvo"
                   value={isCustomVersion ? '__custom__' : targetVersion}
-                  onChange={(e) => {
-                    if (e.target.value === '__custom__') {
+                  onChange={(val) => {
+                    if (val === '__custom__') {
                       setIsCustomVersion(true);
                       if (!targetVersion.startsWith('1.26')) {
                         setTargetVersion('1.26.0');
                       }
                     } else {
                       setIsCustomVersion(false);
-                      setTargetVersion(e.target.value);
+                      setTargetVersion(val);
                     }
                   }}
-                  className="mt-1 w-full rounded-md border border-[#232B3B] bg-[#0B0E14] px-3 py-2 font-mono text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
-                >
-                  {BEDROCK_COMPATIBILITY_REGISTRY.availableMinecraftTargets.map((v) => {
-                    let label = v;
-                    if (v === '1.26.20') label = `${v} (Confirmada Oficial - Microsoft Creator 2026)`;
-                    else if (v === '1.21.130') label = `${v} (Confirmada - Mounts of Mayhem)`;
-                    else if (v === '1.21.120') label = `${v} (Confirmada Estável)`;
-                    else if (v === '1.21.100') label = `${v} (Confirmada - Game Drop)`;
-                    else if (v === '1.21.60') label = `${v} (Confirmada - Spring to Life)`;
-                    else if (v === '1.21.0') label = `${v} (Confirmada - Tricky Trials)`;
-                    else if (v === '1.20.80') label = `${v} (Confirmada - Armored Paws)`;
-                    else label = `${v} (Confirmada Estável)`;
+                  options={[
+                    ...BEDROCK_COMPATIBILITY_REGISTRY.availableMinecraftTargets.map((v) => {
+                      let label = v;
+                      if (v === '1.26.20') label = `${v} (Confirmada Oficial - Microsoft Creator 2026)`;
+                      else if (v === '1.21.130') label = `${v} (Confirmada - Mounts of Mayhem)`;
+                      else if (v === '1.21.120') label = `${v} (Confirmada Estável)`;
+                      else if (v === '1.21.100') label = `${v} (Confirmada - Game Drop)`;
+                      else if (v === '1.21.60') label = `${v} (Confirmada - Spring to Life)`;
+                      else if (v === '1.21.0') label = `${v} (Confirmada - Tricky Trials)`;
+                      else if (v === '1.20.80') label = `${v} (Confirmada - Armored Paws)`;
+                      else label = `${v} (Confirmada Estável)`;
 
-                    return (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    );
-                  })}
-                  <option value="__custom__">Outra versão confirmada / personalizada...</option>
-                </select>
+                      return { value: v, label };
+                    }),
+                    { value: '__custom__', label: 'Outra versão confirmada / personalizada...' },
+                  ]}
+                  className="w-full"
+                />
                 {isCustomVersion && (
                   <div className="mt-2 animate-fade-in">
                     <input

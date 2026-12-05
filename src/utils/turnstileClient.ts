@@ -1,6 +1,8 @@
+import { getRegisteredFirebaseIdToken } from './apiClient.ts';
+
 export type TurnstileAction = 'login' | 'onboarding' | 'ai_generation';
 
-export const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGYs9Yjnh61huYoz';
+export const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGetIODgjptABwKg';
 
 export function getTurnstileSiteKey(): string {
   const envKey = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
@@ -36,15 +38,21 @@ function encodeBase64Utf8(text: string): string {
 
 async function postTurnstileJson<T>(url: string, payload: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; data: T }> {
   const serialized = JSON.stringify(payload);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-Payload-Encoding': 'b64-json',
+  };
+  const idToken = await getRegisteredFirebaseIdToken();
+  if (idToken) {
+    headers['Authorization'] = `Bearer ${idToken}`;
+  }
+
   const res = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-Payload-Encoding': 'b64-json',
-    },
+    headers,
     body: JSON.stringify({ _b64: encodeBase64Utf8(serialized) }),
     signal,
   });

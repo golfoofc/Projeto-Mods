@@ -9,6 +9,7 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  initializeFirestore,
   getFirestore,
   doc,
   getDocFromServer,
@@ -37,7 +38,16 @@ import {
 
 // Inicialização segura do Firebase (evita re-inicialização no HMR ou hot-reload)
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+try {
+  initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+  }, firebaseConfig.firestoreDatabaseId);
+} catch {
+  // Já inicializado ou em modo fallback
+}
+
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); /* CRITICAL: The app will break without this line */
 export const auth = getAuth(app);
 
 // Garante sessão fixa local (IndexedDB/localStorage) para que nunca deslogue ao reiniciar ou reabrir o site
@@ -48,14 +58,15 @@ setPersistence(auth, browserLocalPersistence).catch((err) => {
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
+export const OperationType = {
+  CREATE: 'create',
+  UPDATE: 'update',
+  DELETE: 'delete',
+  LIST: 'list',
+  GET: 'get',
+  WRITE: 'write',
+} as const;
+export type OperationType = (typeof OperationType)[keyof typeof OperationType];
 
 export interface FirestoreErrorInfo {
   error: string;
@@ -157,8 +168,13 @@ export function formatFriendlyFirebaseError(error: unknown, fallbackMessage: str
   if (lower.includes('popup-blocked')) {
     return 'O navegador bloqueou a janela de login. Permita pop-ups para continuar.';
   }
-  if (lower.includes('network-request-failed') || lower.includes('client is offline')) {
-    return 'Sem conexão com o servidor no momento. Verifique sua internet e tente novamente.';
+  if (
+    lower.includes('network-request-failed') ||
+    lower.includes('client is offline') ||
+    lower.includes('could not reach cloud firestore') ||
+    lower.includes('code=unavailable')
+  ) {
+    return 'Sem conexão estável com o Cloud Firestore no momento. O aplicativo continuará funcionando e sincronizará assim que a rede restabelecer.';
   }
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
     return 'Não foi possível validar seus dados no servidor. Confira os campos preenchidos e tente novamente.';
@@ -175,19 +191,23 @@ export function formatFriendlyFirebaseError(error: unknown, fallbackMessage: str
 /**
  * Validação de conectividade na inicialização conforme diretriz do SDK
  */
-export async function testFirestoreConnection(): Promise<boolean> {
+export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('[Mods Golfo] Verifique a configuração do Firebase (cliente offline).');
+    if (
+      error instanceof Error &&
+      (error.message.includes('the client is offline') ||
+        (error as { code?: string }).code === 'unavailable')
+    ) {
+      console.warn('[Mods Golfo] Firestore operando em modo offline ou aguardando conexão estável.');
     }
     return false;
   }
 }
 
-testFirestoreConnection().catch(() => {});
+export const testFirestoreConnection = testConnection;
 
 export interface UserProfileData {
   uid: string;

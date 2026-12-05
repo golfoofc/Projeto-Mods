@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { AddonProject, ProjectFile } from '../types/addon';
+import type { AddonProject, ProjectFile } from '../types/addon.ts';
 import {
   inferMimeType,
   isBinaryExtension,
@@ -8,10 +8,11 @@ import {
   MAX_SINGLE_ENTRY_BYTES,
   normalizeProjectPath,
   slugifyIdentifier,
-} from './pathUtils';
-import { base64ToUint8Array, uint8ArrayToBase64 } from './pngHelper';
-import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase';
-import { generateUuid } from './uuid';
+} from './pathUtils.ts';
+import { base64ToUint8Array, uint8ArrayToBase64 } from './pngHelper.ts';
+import { isPlaceholderProjectName, syncProjectMetadataToFiles } from './bedrockAddonRepair.ts';
+import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase.ts';
+import { generateUuid } from './uuid.ts';
 
 export type ExportFormat = 'mcpack-bp' | 'mcpack-rp' | 'mcaddon' | 'zip';
 
@@ -39,11 +40,24 @@ export async function buildAndVerifyExportArchive(
 ): Promise<VerifiedArchiveResult> {
   const zip = new JSZip();
   const slug = slugifyIdentifier(project.name, 'bedrock_addon');
-  const files = Object.values(project.files);
+  const effectiveFiles = !isPlaceholderProjectName(project.name)
+    ? syncProjectMetadataToFiles(
+        project.files,
+        {
+          id: project.id,
+          name: project.name,
+          description: project.description,
+          namespace: project.namespace,
+          targetMinecraftVersion: project.targetMinecraftVersion,
+        },
+        { forceHeaderName: true },
+      )
+    : project.files;
+  const files = Object.values(effectiveFiles);
 
   if (format === 'mcpack-bp') {
     const bpFiles = files.filter((f) => f.path.startsWith('behavior_pack/'));
-    if (bpFiles.length === 0 || !project.files['behavior_pack/manifest.json']) {
+    if (bpFiles.length === 0 || !effectiveFiles['behavior_pack/manifest.json']) {
       throw new Error('Behavior Pack não encontrado ou sem behavior_pack/manifest.json.');
     }
     for (const f of bpFiles) {
@@ -52,7 +66,7 @@ export async function buildAndVerifyExportArchive(
     }
   } else if (format === 'mcpack-rp') {
     const rpFiles = files.filter((f) => f.path.startsWith('resource_pack/'));
-    if (rpFiles.length === 0 || !project.files['resource_pack/manifest.json']) {
+    if (rpFiles.length === 0 || !effectiveFiles['resource_pack/manifest.json']) {
       throw new Error('Resource Pack não encontrado ou sem resource_pack/manifest.json.');
     }
     for (const f of rpFiles) {

@@ -8,9 +8,16 @@ import type {
 import { isUnsafePath, normalizeProjectPath, slugifyIdentifier } from '../src/utils/pathUtils.ts';
 import { createPixelGridPngBase64 } from '../src/utils/pngHelper.ts';
 import {
+  collectAllUvRects,
   createGeometryForPrompt,
   detectGeometryArchetype,
 } from '../src/utils/bedrockGeometry.ts';
+import {
+  repairAndLinkAddonFiles,
+  sanitizeAndPackBedrockGeometry,
+  sanitizeNamespacedId,
+  sanitizePrefixedId,
+} from '../src/utils/bedrockAddonRepair.ts';
 import { buildThematicTextureGrid } from '../src/utils/proceduralArt.ts';
 import {
   buildFriendlyAiFailureMessage,
@@ -418,6 +425,7 @@ async function executeSingleModelJson<T>(params: {
   resolvedMaxTokens: number;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<T> {
   const {
     targetModel,
@@ -428,22 +436,50 @@ async function executeSingleModelJson<T>(params: {
     resolvedMaxTokens,
     customApiKey,
     customProvider,
+    signal,
   } = params;
 
-  // Se o cliente forneceu chave própria do OpenRouter ou selecionou o provedor OpenRouter
-  if (customApiKey && (isOpenRouterKey(customApiKey) || customProvider === 'openrouter')) {
-    return generateOpenRouterJson<T>({
-      apiKey: customApiKey,
+  const trimmedKey = customApiKey?.trim();
+  const isCustomNvidia = Boolean(
+    trimmedKey && (customProvider === 'nvidia' || trimmedKey.startsWith('nvapi-')),
+  );
+
+  // Se o cliente forneceu chave própria NVIDIA BYOK, isola estritamente no catálogo NVIDIA NIM
+  if (isCustomNvidia && trimmedKey) {
+    if (!isNvidiaModel(targetModel)) {
+      const err = new Error(
+        `A chave NVIDIA BYOK só pode ser usada com modelos NVIDIA NIM (modelo "${targetModel}" inválido para NVIDIA).`,
+      ) as Error & { statusCode?: number };
+      err.statusCode = 400;
+      throw err;
+    }
+    return generateNvidiaJson<T>({
       model: targetModel,
       systemInstruction,
       contents,
       schema: responseSchema,
       timeoutMs,
       maxTokens: resolvedMaxTokens,
+      apiKey: trimmedKey,
+      signal,
     });
   }
 
-  // Se o modelo é do provedor oficial NVIDIA NIM (ou chave própria NVIDIA)
+  // Se o cliente forneceu chave própria do OpenRouter ou selecionou o provedor OpenRouter
+  if (trimmedKey && (isOpenRouterKey(trimmedKey) || customProvider === 'openrouter')) {
+    return generateOpenRouterJson<T>({
+      apiKey: trimmedKey,
+      model: targetModel,
+      systemInstruction,
+      contents,
+      schema: responseSchema,
+      timeoutMs,
+      maxTokens: resolvedMaxTokens,
+      signal,
+    });
+  }
+
+  // Se o modelo é do provedor oficial NVIDIA NIM
   if (isNvidiaModel(targetModel)) {
     return generateNvidiaJson<T>({
       model: targetModel,
@@ -452,7 +488,7 @@ async function executeSingleModelJson<T>(params: {
       schema: responseSchema,
       timeoutMs,
       maxTokens: resolvedMaxTokens,
-      apiKey: customApiKey && customApiKey.startsWith('nvapi-') ? customApiKey : undefined,
+      signal,
     });
   }
 
@@ -464,6 +500,7 @@ async function executeSingleModelJson<T>(params: {
       schema: responseSchema,
       timeoutMs,
       maxTokens: resolvedMaxTokens,
+      signal,
     });
   }
   if (isMistralModel(targetModel)) {
@@ -474,6 +511,7 @@ async function executeSingleModelJson<T>(params: {
       schema: responseSchema,
       timeoutMs,
       maxTokens: resolvedMaxTokens,
+      signal,
     });
   }
   if (isCoarenaModel(targetModel)) {
@@ -484,6 +522,7 @@ async function executeSingleModelJson<T>(params: {
       schema: responseSchema,
       timeoutMs,
       maxTokens: resolvedMaxTokens,
+      signal,
     });
   }
 
@@ -530,8 +569,10 @@ async function generateJsonWithStrictModel<T>(params: {
   maxTokens?: number;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
   validateParsed?: (parsed: T) => string | null;
 }): Promise<{ parsed: T; modelUsed: string }> {
+  const hasCustomByok = Boolean(params.customApiKey?.trim());
   const hasCustomOpenRouter = Boolean(
     params.customApiKey?.trim() &&
       !params.customApiKey.trim().startsWith('nvapi-') &&
@@ -554,15 +595,13 @@ async function generateJsonWithStrictModel<T>(params: {
   if (hasCustomOpenRouter) {
     // Mapeia IDs internos de outros provedores para um modelo OpenRouter válido caso o usuário não tenha informado um slug OpenRouter
     const looksLikeOpenRouterSlug =
-      targetModel.includes('/') &&
-      !targetModel.startsWith('bazaarlink/') &&
-      !targetModel.startsWith('nvidia/');
+      targetModel.includes('/') && !targetModel.startsWith('bazaarlink/');
     if (!looksLikeOpenRouterSlug) {
       targetModel = 'openrouter/auto';
     }
   }
 
-  const effectiveAllowFallback = hasCustomOpenRouter ? false : (params.allowFallback ?? allowFallbackOverride);
+  const effectiveAllowFallback = hasCustomByok ? false : (params.allowFallback ?? allowFallbackOverride);
   const timeoutMs = Math.min(95000, 65000 + (params.timeoutBoostMs ?? 0));
   const resolvedMaxTokens = params.maxTokens ?? 8000;
 
@@ -570,6 +609,13 @@ async function generateJsonWithStrictModel<T>(params: {
   const failures: ModelAttemptFailure[] = [];
 
   for (const candidateModel of candidates) {
+    if (params.signal?.aborted) {
+      const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+      cancelErr.name = 'AbortError';
+      cancelErr.statusCode = 499;
+      throw cancelErr;
+    }
+
     try {
       const data = await executeSingleModelJson<T>({
         targetModel: candidateModel,
@@ -580,6 +626,7 @@ async function generateJsonWithStrictModel<T>(params: {
         resolvedMaxTokens,
         customApiKey: params.customApiKey,
         customProvider: params.customProvider,
+        signal: params.signal,
       });
 
       const validationIssue = params.validateParsed ? params.validateParsed(data) : null;
@@ -587,16 +634,23 @@ async function generateJsonWithStrictModel<T>(params: {
         throw new Error(validationIssue);
       }
 
-      clearModelCooldown(candidateModel);
+      if (!hasCustomByok) {
+        clearModelCooldown(candidateModel);
+      }
       recordModelLocalUsage(candidateModel);
       console.info(
         `[IA ${effectiveAllowFallback ? 'Fallback' : 'Strict'}] ${params.agentName} concluído via ${candidateModel}`,
       );
       return { parsed: data, modelUsed: candidateModel };
     } catch (err) {
+      if (params.signal?.aborted) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const statusCode = extractErrorStatusCode(err);
-      markModelCooldown(candidateModel, statusCode, msg);
+      if (!hasCustomByok) {
+        markModelCooldown(candidateModel, statusCode, msg);
+      }
       failures.push({ model: candidateModel, statusCode, message: msg });
     }
   }
@@ -621,11 +675,12 @@ function parseHexToRgba(hex: string): [number, number, number, number] {
     ];
   }
   if (clean.length === 8) {
+    const a = parseInt(clean.slice(6, 8), 16);
     return [
       parseInt(clean.slice(0, 2), 16) || 0,
       parseInt(clean.slice(2, 4), 16) || 0,
       parseInt(clean.slice(4, 6), 16) || 0,
-      parseInt(clean.slice(6, 8), 16) ?? 255,
+      Number.isFinite(a) ? a : 255,
     ];
   }
   return [0, 0, 0, 0];
@@ -642,6 +697,7 @@ export async function runPlannerAgent(params: {
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<AIProjectPlan & { modelUsed?: string }> {
   const systemInstruction = `Você é a IA Planejadora especialista em Add-ons exclusivos do Minecraft Bedrock Edition (${params.targetVersion}).
 Analise o pedido do usuário e crie um projeto TOTALMENTE EXCLUSIVO e marcante (identificadores snake_case fiéis ao tema, nome criativo em "addonName", resumo técnico rico e arquitetura BP + RP fiel à documentação Microsoft Learn Creator).
@@ -652,11 +708,16 @@ Regras obrigatórias:
 - Para blocos use format_version "${params.targetVersion}" e componentes estáveis (minecraft:destructible_by_mining, minecraft:geometry, minecraft:material_instances, minecraft:chest_obstruction, minecraft:tags).
 - Para entidades BP use format_version "${params.targetVersion}"; para client_entity RP use format_version "1.10.0"; para geometrias use "1.12.0"; para animações "1.8.0"; para render_controllers "1.8.0".
 - Em 1.26.20+, use "minecraft:tags": ["namespace:tag"] em blocos e entidades. Para IA de líder use "minecraft:behavior.follow_target_leader" em vez de "behavior.follow_target_captain".
-- Inclua sempre "resource_pack/pack_icon.png" (64px, pack_icon) e arquivos de texto/idioma "resource_pack/texts/pt_BR.lang" para que os nomes no jogo fiquem exclusivos.
+- NÃO inclua "resource_pack/pack_icon.png" em "texturesToGenerate"! A foto/ícone do mod NÃO deve ser uma imagem desenhada por IA: ela será renderizada em 3D diretamente a partir do item/bloco/entidade mais importante do mod com um fundo/cenário temático. Preencha o campo "showcase" escolhendo o elemento mais importante do add-on ("subjectPath", "subjectType": "entity"|"block"|"item") e o cenário ideal ("scenery": "ocean"|"nether_fire"|"forest_meadow"|"cave_crystal"|"end_void"|"snow_ice"|"sky_sunset").
+- Inclua arquivos de texto/idioma "resource_pack/texts/pt_BR.lang" para que os nomes no jogo fiquem exclusivos.
 - Mantenha todos os nomes de arquivos minúsculos em snake_case sem espaços.
-- "addonName", "summary" e "features" DEVEM estar em Português do Brasil criativo e marcante (ex.: "Golfinho Oceânico Guardião").`;
+- "addonName", "summary" e "features" DEVEM estar em Português do Brasil criativo e marcante (ex.: "Golfinho Oceânico Guardião"). Nunca reutilize o nome "Guardião Inicial".`;
 
-  const userContent = `Projeto: ${params.projectName}
+  const cleanPromptProjectName =
+    params.projectName && !/^(guardi[aã]o inicial|projeto ia|novo projeto)$/i.test(params.projectName.trim())
+      ? params.projectName
+      : 'Novo Add-on Exclusivo';
+  const userContent = `Projeto: ${cleanPromptProjectName}
 Namespace sugerido: ${slugifyIdentifier(params.namespace, 'studio_addon')}
 Modo de geração: ${params.mode === 'complete' ? 'Add-on completo' : 'Componente específico'}
 Versão alvo do Minecraft Bedrock: ${params.targetVersion}
@@ -673,6 +734,7 @@ ${params.prompt}`;
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -740,6 +802,15 @@ ${params.prompt}`;
             description: { type: Type.STRING },
           },
         },
+        showcase: {
+          type: Type.OBJECT,
+          properties: {
+            subjectPath: { type: Type.STRING },
+            subjectType: { type: Type.STRING },
+            scenery: { type: Type.STRING },
+            reason: { type: Type.STRING },
+          },
+        },
       },
       required: [
         'addonName',
@@ -782,22 +853,106 @@ ${params.prompt}`;
     | Array<{ path: string; role: string; description: string }>
     | undefined;
 
-  let bpFiles = sanitizeSpecList(rawBp, 'behavior_pack');
-  let rpFiles = sanitizeSpecList(rawRp, 'resource_pack');
+  const cleanNs = slugifyIdentifier(parsed.namespace || params.namespace, 'studio_addon');
+  const bpFilesRaw = sanitizeSpecList(rawBp, 'behavior_pack');
+  const rpFilesRaw = sanitizeSpecList(rawRp, 'resource_pack');
+
+  const dedupeSpecs = (list: typeof bpFilesRaw) => {
+    const map = new Map<string, (typeof bpFilesRaw)[number]>();
+    for (const item of list) {
+      if (!map.has(item.path)) map.set(item.path, item);
+    }
+    return [...map.values()];
+  };
+
+  let bpFiles = dedupeSpecs(bpFilesRaw);
+  let rpFiles = dedupeSpecs(rpFilesRaw);
 
   if (bpFiles.length === 0) {
     bpFiles = [
       { path: 'behavior_pack/manifest.json', pack: 'behavior_pack', role: 'manifest', description: 'Manifesto do Behavior Pack.' },
     ];
   }
+  if (!bpFiles.some((f) => f.path === 'behavior_pack/manifest.json') && !params.existingFiles.includes('behavior_pack/manifest.json')) {
+    bpFiles.unshift({
+      path: 'behavior_pack/manifest.json',
+      pack: 'behavior_pack',
+      role: 'manifest',
+      description: 'Manifesto principal do Behavior Pack.',
+    });
+  }
+
   if (rpFiles.length === 0) {
     rpFiles = [
       { path: 'resource_pack/manifest.json', pack: 'resource_pack', role: 'manifest', description: 'Manifesto do Resource Pack.' },
     ];
   }
+  if (!rpFiles.some((f) => f.path === 'resource_pack/manifest.json') && !params.existingFiles.includes('resource_pack/manifest.json')) {
+    rpFiles.unshift({
+      path: 'resource_pack/manifest.json',
+      pack: 'resource_pack',
+      role: 'manifest',
+      description: 'Manifesto principal do Resource Pack.',
+    });
+  }
+
+  const rawIds = (parsed.identifiers ?? {}) as Record<string, string | undefined>;
+  const entitySpec = bpFiles.find((f) => f.path.startsWith('behavior_pack/entities/'));
+  const blockSpec = bpFiles.find((f) => f.path.startsWith('behavior_pack/blocks/'));
+  const itemSpec = bpFiles.find((f) => f.path.startsWith('behavior_pack/items/'));
+
+  const entitySlug = slugifyIdentifier(
+    entitySpec?.path.split('/').pop()?.replace(/\.json$/i, '') || rawIds.entity?.split(':').pop() || 'custom_entity',
+    'custom_entity',
+  );
+  const blockSlug = slugifyIdentifier(
+    blockSpec?.path.split('/').pop()?.replace(/\.json$/i, '') || rawIds.block?.split(':').pop() || 'custom_block',
+    'custom_block',
+  );
+  const itemSlug = slugifyIdentifier(
+    itemSpec?.path.split('/').pop()?.replace(/\.json$/i, '') || rawIds.item?.split(':').pop() || 'custom_item',
+    'custom_item',
+  );
+
+  const sanitizedIdentifiers: AIProjectPlan['identifiers'] = {
+    ...(rawIds.entity || entitySpec ? { entity: sanitizeNamespacedId(rawIds.entity, cleanNs, entitySlug) } : {}),
+    ...(rawIds.block || blockSpec ? { block: sanitizeNamespacedId(rawIds.block, cleanNs, blockSlug) } : {}),
+    ...(rawIds.item || itemSpec ? { item: sanitizeNamespacedId(rawIds.item, cleanNs, itemSlug) } : {}),
+    ...(rawIds.geometry || parsed.modelToGenerate?.identifier || entitySpec
+      ? {
+          geometry: sanitizePrefixedId(
+            rawIds.geometry || parsed.modelToGenerate?.identifier,
+            'geometry.',
+            cleanNs,
+            entitySlug,
+          ),
+        }
+      : {}),
+    ...(rawIds.renderController || entitySpec
+      ? {
+          renderController: sanitizePrefixedId(
+            rawIds.renderController,
+            'controller.render.',
+            cleanNs,
+            entitySlug,
+          ),
+        }
+      : {}),
+    ...(rawIds.animation
+      ? {
+          animation: sanitizePrefixedId(rawIds.animation, 'animation.', cleanNs, entitySlug),
+        }
+      : {}),
+  };
 
   const sanitizedTextures = (parsed.texturesToGenerate ?? [])
-    .filter((t) => t?.path && !isUnsafePath(t.path))
+    .filter((t) => {
+      if (!t?.path || isUnsafePath(t.path)) return false;
+      const lower = t.path.toLowerCase();
+      // A foto pack_icon.png é renderizada em 3D com cenário a partir do modelo/item principal (nunca gerada como imagem genérica)
+      if (t.category === 'pack_icon' || lower.endsWith('pack_icon.png')) return false;
+      return true;
+    })
     .map((t) => {
       const clean = normalizeProjectPath(t.path);
       const path = clean.startsWith('resource_pack/') ? clean : `resource_pack/${clean}`;
@@ -806,8 +961,7 @@ ${params.prompt}`;
         t.category === 'entity' ||
         t.category === 'block' ||
         t.category === 'item' ||
-        t.category === 'particle' ||
-        t.category === 'pack_icon'
+        t.category === 'particle'
           ? t.category
           : 'entity';
       return {
@@ -818,13 +972,93 @@ ${params.prompt}`;
       };
     });
 
-  if (!sanitizedTextures.some((t) => t.path === 'resource_pack/pack_icon.png')) {
-    sanitizedTextures.push({
-      path: 'resource_pack/pack_icon.png',
-      category: 'pack_icon',
-      prompt: params.prompt,
-      size: 64,
-    });
+  // Guarantee companion RP files & textures for entities, blocks, items & localization
+  let modelToGenerate =
+    parsed.modelToGenerate?.path && !isUnsafePath(parsed.modelToGenerate.path)
+      ? {
+          path: normalizeProjectPath(parsed.modelToGenerate.path).startsWith('resource_pack/')
+            ? normalizeProjectPath(parsed.modelToGenerate.path)
+            : `resource_pack/${normalizeProjectPath(parsed.modelToGenerate.path)}`,
+          identifier: sanitizePrefixedId(
+            parsed.modelToGenerate.identifier || sanitizedIdentifiers.geometry,
+            'geometry.',
+            cleanNs,
+            entitySlug,
+          ),
+          description: parsed.modelToGenerate.description || params.prompt,
+        }
+      : undefined;
+
+  if (entitySpec) {
+    if (!rpFiles.some((f) => f.path.startsWith('resource_pack/entity/'))) {
+      rpFiles.push({
+        path: `resource_pack/entity/${entitySlug}.entity.json`,
+        pack: 'resource_pack',
+        role: 'client_entity',
+        description: `Definição visual (client_entity) para ${sanitizedIdentifiers.entity}.`,
+      });
+    }
+    if (!rpFiles.some((f) => f.path.startsWith('resource_pack/render_controllers/'))) {
+      rpFiles.push({
+        path: `resource_pack/render_controllers/${entitySlug}.render_controllers.json`,
+        pack: 'resource_pack',
+        role: 'render_controller',
+        description: `Render controller ${sanitizedIdentifiers.renderController} para ${sanitizedIdentifiers.entity}.`,
+      });
+    }
+    if (!modelToGenerate) {
+      modelToGenerate = {
+        path: `resource_pack/models/entity/${entitySlug}.geo.json`,
+        identifier: sanitizedIdentifiers.geometry || `geometry.${cleanNs}_${entitySlug}`,
+        description: params.prompt,
+      };
+    }
+    if (!sanitizedTextures.some((t) => t.category === 'entity')) {
+      sanitizedTextures.push({
+        path: `resource_pack/textures/entity/${entitySlug}.png`,
+        category: 'entity',
+        prompt: params.prompt,
+        size: 64,
+      });
+    }
+  }
+
+  if (blockSpec) {
+    if (!rpFiles.some((f) => f.path === 'resource_pack/textures/terrain_texture.json')) {
+      rpFiles.push({
+        path: 'resource_pack/textures/terrain_texture.json',
+        pack: 'resource_pack',
+        role: 'terrain_texture',
+        description: 'Catálogo de texturas de blocos (atlas.terrain).',
+      });
+    }
+    if (!sanitizedTextures.some((t) => t.category === 'block')) {
+      sanitizedTextures.push({
+        path: `resource_pack/textures/blocks/${blockSlug}.png`,
+        category: 'block',
+        prompt: params.prompt,
+        size: 16,
+      });
+    }
+  }
+
+  if (itemSpec) {
+    if (!rpFiles.some((f) => f.path === 'resource_pack/textures/item_texture.json')) {
+      rpFiles.push({
+        path: 'resource_pack/textures/item_texture.json',
+        pack: 'resource_pack',
+        role: 'item_texture',
+        description: 'Catálogo de texturas de itens (atlas.items).',
+      });
+    }
+    if (!sanitizedTextures.some((t) => t.category === 'item')) {
+      sanitizedTextures.push({
+        path: `resource_pack/textures/items/${itemSlug}.png`,
+        category: 'item',
+        prompt: params.prompt,
+        size: 16,
+      });
+    }
   }
 
   if (!rpFiles.some((f) => f.path.endsWith('pt_BR.lang'))) {
@@ -835,27 +1069,69 @@ ${params.prompt}`;
       description: 'Nomes traduzidos em português brasileiro.',
     });
   }
+  if (!rpFiles.some((f) => f.path === 'resource_pack/texts/languages.json')) {
+    rpFiles.push({
+      path: 'resource_pack/texts/languages.json',
+      pack: 'resource_pack',
+      role: 'localization',
+      description: 'Lista de idiomas suportados ["pt_BR", "en_US"].',
+    });
+  }
+
+  const validSceneries = new Set([
+    'ocean',
+    'nether_fire',
+    'forest_meadow',
+    'cave_crystal',
+    'end_void',
+    'snow_ice',
+    'sky_sunset',
+  ]);
+  const rawShowcase = (rawParsed.showcase ?? {}) as Record<string, unknown>;
+  const rawScenery = typeof rawShowcase.scenery === 'string' ? rawShowcase.scenery.trim() : '';
+  const rawSubjectType = typeof rawShowcase.subjectType === 'string' ? rawShowcase.subjectType.trim() : '';
+  const rawSubjectPath =
+    typeof rawShowcase.subjectPath === 'string' && rawShowcase.subjectPath.trim() && !isUnsafePath(rawShowcase.subjectPath)
+      ? normalizeProjectPath(rawShowcase.subjectPath)
+      : undefined;
+
+  const fallbackSubjectPath =
+    modelToGenerate?.path ||
+    sanitizedTextures.find((t) => t.category === 'block')?.path ||
+    sanitizedTextures.find((t) => t.category === 'item')?.path ||
+    sanitizedTextures[0]?.path;
+
+  const showcase: AIProjectPlan['showcase'] = {
+    subjectPath: rawSubjectPath || fallbackSubjectPath,
+    subjectType:
+      rawSubjectType === 'entity' || rawSubjectType === 'block' || rawSubjectType === 'item'
+        ? rawSubjectType
+        : modelToGenerate
+          ? 'entity'
+          : blockSpec
+            ? 'block'
+            : 'item',
+    scenery: validSceneries.has(rawScenery)
+      ? (rawScenery as NonNullable<AIProjectPlan['showcase']>['scenery'])
+      : undefined,
+    reason:
+      typeof rawShowcase.reason === 'string' && rawShowcase.reason.trim()
+        ? rawShowcase.reason.trim()
+        : undefined,
+  };
 
   return {
-    addonName: parsed.addonName || params.projectName,
-    namespace: slugifyIdentifier(parsed.namespace || params.namespace, 'studio_addon'),
+    addonName: parsed.addonName || cleanPromptProjectName,
+    namespace: cleanNs,
     summary: parsed.summary || 'Plano técnico gerado pela IA Planejadora.',
     minecraftVersion: parsed.minecraftVersion || params.targetVersion,
     features: parsed.features ?? [],
-    identifiers: parsed.identifiers ?? {},
-    behaviorPackFiles: bpFiles,
-    resourcePackFiles: rpFiles,
+    identifiers: sanitizedIdentifiers,
+    behaviorPackFiles: dedupeSpecs(bpFiles),
+    resourcePackFiles: dedupeSpecs(rpFiles),
     texturesToGenerate: sanitizedTextures,
-    modelToGenerate:
-      parsed.modelToGenerate?.path && !isUnsafePath(parsed.modelToGenerate.path)
-        ? {
-            path: normalizeProjectPath(parsed.modelToGenerate.path).startsWith('resource_pack/')
-              ? normalizeProjectPath(parsed.modelToGenerate.path)
-              : `resource_pack/${normalizeProjectPath(parsed.modelToGenerate.path)}`,
-            identifier: parsed.modelToGenerate.identifier || `geometry.${params.namespace}_model`,
-            description: parsed.modelToGenerate.description || params.prompt,
-          }
-        : undefined,
+    modelToGenerate,
+    showcase,
     modelUsed,
   };
 }
@@ -869,15 +1145,22 @@ export async function runModelingAgent(params: {
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{ geometry: BedrockGeometryModel; animationJson?: string; modelUsed?: string }> {
+  const safeGeoId = sanitizePrefixedId(params.identifier, 'geometry.', 'studio_addon', 'custom_entity');
+  const texW = Math.max(16, Math.round(Number(params.textureWidth) || 64));
+  const texH = Math.max(16, Math.round(Number(params.textureHeight) || 64));
+
   const archetype = detectGeometryArchetype(params.prompt);
   if (archetype !== 'humanoid') {
-    const geometry = createGeometryForPrompt(params.prompt, params.identifier);
+    const rawGeo = createGeometryForPrompt(params.prompt, safeGeoId);
+    const geometry = sanitizeAndPackBedrockGeometry(rawGeo, {
+      fallbackIdentifier: safeGeoId,
+      textureWidth: texW,
+      textureHeight: texH,
+    });
     return { geometry, modelUsed: 'procedural-anatomy' };
   }
-
-  const texW = params.textureWidth || 64;
-  const texH = params.textureHeight || 64;
 
   const systemInstruction = `Você é a IA de Modelagem 3D especialista em anatomia de criaturas para Minecraft Bedrock (format_version "1.12.0").
 Sua missão é fazer cada modelo ter silhueta IMEDIATAMENTE RECONHECÍVEL (se for um golfinho, precisa ter cara de golfinho: cabeça arredondada + rostro/bico alongado em cubos separados, mandíbula inferior, barbatana dorsal inclinada, nadadeiras peitorais inclinadas, pedúnculo caudal e nadadeira caudal horizontal bifurcada; se for dragão, focinho, mandíbula, chifres, pescoço, asas articuladas, 4 patas e cauda; se for lobo/raposa, orelhas pontudas, focinho, 4 patas e cauda felpuda).
@@ -904,13 +1187,14 @@ Regras técnicas estritas:
   }>({
     agentName: 'IA de Modelagem',
     systemInstruction,
-    contents: `Identificador da geometria: ${params.identifier}
+    contents: `Identificador da geometria: ${safeGeoId}
 Dimensões da textura: ${texW}x${texH}
 Descrição anatômica e tema do modelo 3D: ${params.prompt}`,
     preferredModel: params.preferredModel,
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -947,57 +1231,70 @@ Descrição anatômica e tema do modelo 3D: ${params.prompt}`,
     },
   });
 
-  const toVec3 = (arr: number[] | undefined, fallback: [number, number, number]): [number, number, number] => [
-    Number(arr?.[0] ?? fallback[0]),
-    Number(arr?.[1] ?? fallback[1]),
-    Number(arr?.[2] ?? fallback[2]),
-  ];
+  const toVec3 = (arr: number[] | undefined, fallback: [number, number, number]): [number, number, number] => {
+    const n0 = Number(arr?.[0]);
+    const n1 = Number(arr?.[1]);
+    const n2 = Number(arr?.[2]);
+    return [
+      Number.isFinite(n0) ? n0 : fallback[0],
+      Number.isFinite(n1) ? n1 : fallback[1],
+      Number.isFinite(n2) ? n2 : fallback[2],
+    ];
+  };
 
   const bonesList = Array.isArray(parsed.bones) ? parsed.bones : [];
-  const bones = bonesList.map((b) => ({
+  const bones: BedrockBone[] = bonesList.map((b) => ({
     name: b.name || 'bone',
     ...(b.parent ? { parent: b.parent } : {}),
     pivot: toVec3(b.pivot, [0, 0, 0]),
     ...(b.rotation && b.rotation.length === 3 ? { rotation: toVec3(b.rotation, [0, 0, 0]) } : {}),
     ...(b.cubes && b.cubes.length > 0
       ? {
-          cubes: b.cubes.map((c) => ({
-            origin: toVec3(c.origin, [-4, 0, -4]),
-            size: [
-              Math.max(0.5, Number(c.size?.[0] ?? 4)),
-              Math.max(0.5, Number(c.size?.[1] ?? 4)),
-              Math.max(0.5, Number(c.size?.[2] ?? 4)),
-            ] as [number, number, number],
-            uv: [Math.max(0, Math.round(c.uv?.[0] ?? 0)), Math.max(0, Math.round(c.uv?.[1] ?? 0))] as [
-              number,
-              number,
-            ],
-            ...(c.pivot && c.pivot.length === 3 ? { pivot: toVec3(c.pivot, [0, 0, 0]) } : {}),
-            ...(c.rotation && c.rotation.length === 3 ? { rotation: toVec3(c.rotation, [0, 0, 0]) } : {}),
-          })),
+          cubes: b.cubes.map((c) => {
+            const rawSz = toVec3(c.size, [4, 4, 4]);
+            const uv0 = Number(c.uv?.[0]);
+            const uv1 = Number(c.uv?.[1]);
+            return {
+              origin: toVec3(c.origin, [-4, 0, -4]),
+              size: [
+                Math.max(0.5, rawSz[0]),
+                Math.max(0.5, rawSz[1]),
+                Math.max(0.5, rawSz[2]),
+              ] as [number, number, number],
+              uv: [
+                Math.max(0, Math.round(Number.isFinite(uv0) ? uv0 : 0)),
+                Math.max(0, Math.round(Number.isFinite(uv1) ? uv1 : 0)),
+              ] as [number, number],
+              ...(c.pivot && c.pivot.length === 3 ? { pivot: toVec3(c.pivot, [0, 0, 0]) } : {}),
+              ...(c.rotation && c.rotation.length === 3 ? { rotation: toVec3(c.rotation, [0, 0, 0]) } : {}),
+            };
+          }),
         }
       : {}),
   }));
 
-  const geometry: BedrockGeometryModel = {
+  const rawModel: BedrockGeometryModel = {
     format_version: '1.12.0',
     'minecraft:geometry': [
       {
         description: {
-          identifier: params.identifier,
+          identifier: safeGeoId,
           texture_width: texW,
           texture_height: texH,
           visible_bounds_width: 3,
           visible_bounds_height: 2,
           visible_bounds_offset: [0, 1, 0],
         },
-        bones:
-          bones.length > 0
-            ? bones
-            : [{ name: 'body', pivot: [0, 0, 0], cubes: [{ origin: [-4, 0, -4], size: [8, 8, 8], uv: [0, 0] }] }],
+        bones,
       },
     ],
   };
+
+  const geometry = sanitizeAndPackBedrockGeometry(rawModel, {
+    fallbackIdentifier: safeGeoId,
+    textureWidth: texW,
+    textureHeight: texH,
+  });
 
   return { geometry, modelUsed };
 }
@@ -1053,37 +1350,120 @@ export async function runDeveloperAgent(params: {
   plan: AIProjectPlan;
   targetFiles: Array<{ path: string; role: string; description: string }>;
   existingManifests?: Record<string, string>;
+  existingFiles?: Array<{ path: string; content: string }>;
+  contextFiles?: Array<{ path: string; content: string }>;
+  binaryPaths?: string[];
+  skipFinalRepair?: boolean;
   preferredModel?: string;
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{
   files: Array<{ path: string; content: string; explanation: string }>;
   modelUsed: string;
 }> {
+  const combinedExisting: Array<{ path: string; content: string }> = [
+    ...(params.existingFiles ?? []),
+    ...Object.entries(params.existingManifests ?? {}).map(([path, content]) => ({ path, content })),
+  ];
+
   if (params.targetFiles.length > 3) {
     const mergedFiles: Array<{ path: string; content: string; explanation: string }> = [];
     let lastModelUsed = params.preferredModel || getEffectiveActiveModel();
     for (let i = 0; i < params.targetFiles.length; i += 3) {
+      if (params.signal?.aborted) {
+        const cancelErr = new Error('Requisição cancelada pelo usuário.') as Error & { statusCode?: number };
+        cancelErr.name = 'AbortError';
+        cancelErr.statusCode = 499;
+        throw cancelErr;
+      }
       const subBatch = params.targetFiles.slice(i, i + 3);
       const subResult = await runDeveloperAgent({
         ...params,
         targetFiles: subBatch,
+        contextFiles: [
+          ...(params.contextFiles ?? []),
+          ...mergedFiles.map((f) => ({ path: f.path, content: f.content })),
+        ],
+        skipFinalRepair: true,
       });
       mergedFiles.push(...subResult.files);
       if (subResult.modelUsed) lastModelUsed = subResult.modelUsed;
     }
-    return { files: mergedFiles, modelUsed: lastModelUsed };
+
+    if (params.skipFinalRepair) {
+      return { files: mergedFiles, modelUsed: lastModelUsed };
+    }
+
+    const repaired = repairAndLinkAddonFiles({
+      files: mergedFiles,
+      existingFiles: [...combinedExisting, ...(params.contextFiles ?? [])],
+      binaryPaths: [
+        ...(params.binaryPaths ?? []),
+        ...(params.plan.texturesToGenerate ?? []).map((t) => t.path),
+      ],
+      addonName: params.plan.addonName,
+      description: params.plan.summary,
+      namespace: params.plan.namespace,
+      targetVersion: params.plan.minecraftVersion,
+    });
+    return {
+      files: repaired.map((f) => ({
+        path: f.path,
+        content: f.content,
+        explanation: f.explanation || 'Arquivo gerado pela IA Desenvolvedora.',
+      })),
+      modelUsed: lastModelUsed,
+    };
   }
+
+  const contextEntries = [...(params.contextFiles ?? []), ...combinedExisting];
+  const dedupedContext = new Map<string, string>();
+  for (const entry of contextEntries) {
+    if (entry?.path && typeof entry.content === 'string') {
+      dedupedContext.set(normalizeProjectPath(entry.path), entry.content);
+    }
+  }
+
+  const summarizeContextFile = (path: string, content: string): string => {
+    if (path.endsWith('.geo.json')) {
+      try {
+        const geo = JSON.parse(content) as BedrockGeometryModel;
+        const entry = geo['minecraft:geometry']?.[0];
+        const boneNames = (entry?.bones ?? []).map((b) => b.name).join(', ');
+        return `--- ${path} (resumo geometria) ---\nidentifier: ${entry?.description?.identifier}\ntexture: ${entry?.description?.texture_width}x${entry?.description?.texture_height}\nbones: ${boneNames}`;
+      } catch {
+        // fallback below
+      }
+    }
+    return `--- ${path} ---\n${content.slice(0, 900)}`;
+  };
+
+  const priorityContext = [...dedupedContext.entries()]
+    .sort(([pa], [pb]) => {
+      const weight = (p: string) => {
+        if (p.endsWith('.geo.json')) return 0;
+        if (p.endsWith('manifest.json')) return 1;
+        if (p.includes('/entities/') || p.includes('/blocks/') || p.includes('/items/')) return 2;
+        if (p.includes('/entity/') || p.includes('texture.json') || p.includes('/render_controllers/')) return 3;
+        return 4;
+      };
+      return weight(pa) - weight(pb);
+    })
+    .slice(0, 8)
+    .map(([p, c]) => summarizeContextFile(p, c))
+    .join('\n\n');
 
   const systemInstruction = `Você é a IA Desenvolvedora especialista em Minecraft Bedrock Edition (${params.plan.minecraftVersion}).
 Gere o conteúdo completo, válido e bem formatado dos arquivos solicitados (JSON, JavaScript da Script API @minecraft/server, Molang, arquivos .lang).
 Regras críticas:
-- NÃO gere manifests inválidos; não altere UUIDs existentes se não for solicitado.
-- Todos os identificadores (entidades, blocos, itens, geometrias, texturas, render_controllers, animações) DEVEM corresponder exatamente entre Behavior Pack e Resource Pack.
-- Os caminhos de texturas nos JSONs do Resource Pack não levam extensão ".png" nem o prefixo "resource_pack/" (ex: "textures/entity/golfinho_oceano").
-- Para entidades, sempre garanta que "render_controllers" e "geometry" correspondam aos arquivos do Resource Pack.
-- Não use propriedades obsoletas (use minecraft:destructible_by_mining em blocos, @minecraft/server em scripts, minecraft:tags para tags no 1.26.20, behavior.follow_target_leader para IA de líder).
+- NÃO gere manifests inválidos; preserve UUIDs existentes de behavior_pack/manifest.json e resource_pack/manifest.json quando já existirem no contexto.
+- Todos os identificadores (entidades, blocos, itens, geometrias, texturas, render_controllers, animações) DEVEM corresponder exatamente entre Behavior Pack e Resource Pack e com a geometria .geo.json gerada.
+- Nos JSONs de Resource Pack (client_entity, terrain_texture.json, item_texture.json), referencie texturas SEM ".png" e SEM prefixo "resource_pack/" (ex: "textures/entity/golfinho_oceano").
+- Para entidades BP, inclua sempre "minecraft:collision_box", "minecraft:physics", "minecraft:pushable" e "minecraft:health". Para client_entity RP, use format_version "1.10.0" e garanta geometry, materials, textures e render_controllers correspondentes.
+- Para receitas shaped/shapeless (1.20.10+), inclua sempre o array "unlock" obrigatório.
+- Não use propriedades obsoletas (use minecraft:destructible_by_mining em blocos, @minecraft/server 1.18.0 em scripts, minecraft:tags para tags no 1.26.20, behavior.follow_target_leader para IA de líder).
 - Retorne um objeto JSON com a chave "files" contendo um array de objetos { "path", "content", "explanation" } com cada arquivo completo (nunca truncado com "...").`;
 
   const userContent = `Pedido original: ${params.prompt}
@@ -1096,7 +1476,7 @@ Plano técnico: ${JSON.stringify({
     modelToGenerate: params.plan.modelToGenerate,
   })}
 
-Arquivos a gerar nesta etapa:
+${priorityContext ? `Contexto de arquivos já presentes no pacote (use estes identificadores exatos):\n${priorityContext}\n\n` : ''}Arquivos a gerar nesta etapa:
 ${params.targetFiles.map((f) => `- ${f.path} (${f.role}): ${f.description}`).join('\n')}`;
 
   const { parsed: rawItems, modelUsed } = await generateJsonWithStrictModel<unknown>({
@@ -1107,6 +1487,7 @@ ${params.targetFiles.map((f) => `- ${f.path} (${f.role}): ${f.description}`).joi
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     timeoutBoostMs: 0,
     maxTokens: 9000,
     responseSchema: {
@@ -1137,7 +1518,31 @@ ${params.targetFiles.map((f) => `- ${f.path} (${f.role}): ${f.description}`).joi
   });
 
   const files = extractDeveloperFiles(rawItems);
-  return { files, modelUsed };
+  if (params.skipFinalRepair) {
+    return { files, modelUsed };
+  }
+
+  const repaired = repairAndLinkAddonFiles({
+    files,
+    existingFiles: [...dedupedContext.entries()].map(([path, content]) => ({ path, content })),
+    binaryPaths: [
+      ...(params.binaryPaths ?? []),
+      ...(params.plan.texturesToGenerate ?? []).map((t) => t.path),
+    ],
+    addonName: params.plan.addonName,
+    description: params.plan.summary,
+    namespace: params.plan.namespace,
+    targetVersion: params.plan.minecraftVersion,
+  });
+
+  return {
+    files: repaired.map((f) => ({
+      path: f.path,
+      content: f.content,
+      explanation: f.explanation || 'Arquivo gerado pela IA Desenvolvedora.',
+    })),
+    modelUsed,
+  };
 }
 
 export async function runTextureAgent(params: {
@@ -1146,10 +1551,12 @@ export async function runTextureAgent(params: {
   size: 16 | 32 | 64;
   mode: 'pixel-art' | 'hd-image';
   bones?: BedrockBone[];
+  textureWidth?: number;
   preferredModel?: string;
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{ base64: string; mimeType: string; width: number; height: number; modelUsed?: string }> {
   // Em modo pixel-art, usar motor temático 1:1 (alinhado aos ossos UV para entidades e silhuetas recortadas para itens/blocos/ícones)
   if (params.mode === 'pixel-art') {
@@ -1158,6 +1565,7 @@ export async function runTextureAgent(params: {
       category: params.category,
       size: params.size,
       bones: params.bones,
+      textureWidth: params.textureWidth,
     });
     const colorMap = new Map<string, [number, number, number, number]>();
     for (const entry of generated.palette) {
@@ -1186,11 +1594,49 @@ export async function runTextureAgent(params: {
 
   // Pixel-art estruturada gerada via modelo selecionado (NVIDIA NIM / Coarena / OpenRouter) e codificada em PNG real via pngjs
   const gridDim = params.size === 64 ? 32 : params.size;
+  const outSize = params.size;
+  const scale = outSize / gridDim;
+  const texW = params.textureWidth || outSize;
+  const uvScale = texW / gridDim;
+
+  const uvGuide =
+    params.category === 'entity' && params.bones && params.bones.length > 0
+      ? (() => {
+          const rects = collectAllUvRects(params.bones);
+          const boneBounds = new Map<string, { x0: number; y0: number; x1: number; y1: number; frontFace?: string }>();
+          for (const r of rects) {
+            const gx0 = Math.max(0, Math.floor(r.x / uvScale));
+            const gy0 = Math.max(0, Math.floor(r.y / uvScale));
+            const gx1 = Math.min(gridDim - 1, Math.ceil((r.x + r.w) / uvScale));
+            const gy1 = Math.min(gridDim - 1, Math.ceil((r.y + r.h) / uvScale));
+            const cur = boneBounds.get(r.boneName);
+            const frontDesc =
+              r.face === 'N' ? ` (rosto/frente em x=${gx0}..${gx1}, y=${gy0}..${gy1})` : '';
+            if (!cur) {
+              boneBounds.set(r.boneName, { x0: gx0, y0: gy0, x1: gx1, y1: gy1, frontFace: frontDesc });
+            } else {
+              cur.x0 = Math.min(cur.x0, gx0);
+              cur.y0 = Math.min(cur.y0, gy0);
+              cur.x1 = Math.max(cur.x1, gx1);
+              cur.y1 = Math.max(cur.y1, gy1);
+              if (frontDesc && !cur.frontFace) cur.frontFace = frontDesc;
+            }
+          }
+          const lines = [...boneBounds.entries()]
+            .slice(0, 12)
+            .map(([name, b]) => `- ${name}: x=${b.x0}..${b.x1}, y=${b.y0}..${b.y1}${b.frontFace || ''}`);
+          return lines.length > 0
+            ? `\nMapa exato das regiões UV na grade ${gridDim}x${gridDim} (pinte cada parte dentro destas coordenadas):\n${lines.join('\n')}`
+            : '';
+        })()
+      : '';
+
   const systemInstruction = `Você é a IA Visual especialista em Pixel Art e folhas UV para Minecraft Bedrock.
 Crie uma matriz exata de ${gridDim}x${gridDim} pixels usando símbolos de 1 caractere mapeados para cores hexadecimais (#RRGGBB ou "transparent").
 Regras visuais obrigatórias:
-- Cada textura precisa ter CARA e IDENTIDADE próprias (ex.: para criaturas/entidades desenhe olhos escuros com brilho branco, gradiente dorsal + ventre claro/contrasombreamento e detalhes nas nadadeiras/asas; para itens crie silhueta nítida com contorno escuro e fundo "transparent"; para blocos crie padrões minerais/cristalinos reconhecíveis).
+- Cada textura precisa ter CARA e IDENTIDADE próprias (ex.: para criaturas/entidades desenhe olhos escuros com brilho branco na região da face "north", gradiente dorsal + ventre claro/contrasombreamento e detalhes nas nadadeiras/asas; para itens crie silhueta nítida com contorno escuro e fundo "transparent"; para blocos crie padrões minerais/cristalinos reconhecíveis).
 - Nunca gere quadrados monocromáticos ou xadrez genérico!
+- Use "." para fundo transparente quando aplicável (itens e partículas DEVEM ter fundo "." -> "transparent").
 - Cada string em "rows" deve ter exatamente ${gridDim} caracteres, e "rows" deve ter exatamente ${gridDim} linhas.`;
 
   const { parsed, modelUsed } = await generateJsonWithStrictModel<{
@@ -1201,11 +1647,23 @@ Regras visuais obrigatórias:
     systemInstruction,
     contents: `Categoria: ${params.category}
 Tamanho da grade: ${gridDim}x${gridDim}
-Descrição e identidade visual obrigatória da textura: ${params.prompt}`,
+Descrição e identidade visual obrigatória da textura: ${params.prompt}${uvGuide}`,
     preferredModel: params.preferredModel,
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
+    validateParsed: (data) => {
+      const palette = Array.isArray(data?.palette) ? data.palette : [];
+      const rows = Array.isArray(data?.rows) ? data.rows : [];
+      if (palette.length < 2) {
+        return 'Paleta insuficiente retornada pela IA Visual.';
+      }
+      if (rows.length < Math.ceil(gridDim / 2)) {
+        return 'Matriz de pixels incompleta retornada pela IA Visual.';
+      }
+      return null;
+    },
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -1230,17 +1688,25 @@ Descrição e identidade visual obrigatória da textura: ${params.prompt}`,
   });
 
   const colorMap = new Map<string, [number, number, number, number]>();
+  let firstOpaqueColor: [number, number, number, number] | null = null;
   for (const entry of Array.isArray(parsed.palette) ? parsed.palette : []) {
     if (entry?.symbol && typeof entry.hex === 'string') {
-      colorMap.set(String(entry.symbol)[0], parseHexToRgba(entry.hex));
+      const rgba = parseHexToRgba(entry.hex);
+      colorMap.set(String(entry.symbol)[0], rgba);
+      if (rgba[3] > 0 && !firstOpaqueColor) {
+        firstOpaqueColor = rgba;
+      }
     }
   }
   if (!colorMap.has('.')) {
     colorMap.set('.', [0, 0, 0, 0]);
   }
 
-  const outSize = params.size;
-  const scale = outSize / gridDim;
+  const transparentByDefault = params.category === 'item' || params.category === 'particle';
+  const unmappedFallback: [number, number, number, number] = transparentByDefault
+    ? [0, 0, 0, 0]
+    : firstOpaqueColor ?? [30, 41, 59, 255];
+
   const png = new PNG({ width: outSize, height: outSize });
   const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
 
@@ -1248,7 +1714,7 @@ Descrição e identidade visual obrigatória da textura: ${params.prompt}`,
     const row = rows[gy] ?? '';
     for (let gx = 0; gx < gridDim; gx++) {
       const ch = row[gx] ?? '.';
-      const [r, g, b, a] = colorMap.get(ch) ?? [30, 41, 59, 255];
+      const [r, g, b, a] = colorMap.get(ch) ?? unmappedFallback;
       for (let sy = 0; sy < scale; sy++) {
         for (let sx = 0; sx < scale; sx++) {
           const px = gx * scale + sx;
@@ -1282,6 +1748,7 @@ export async function runValidatorOptimizerAgent(params: {
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{
   issues: Array<{
     category: 'structure' | 'json' | 'manifest' | 'resources' | 'scripts' | 'compatibility';
@@ -1329,6 +1796,7 @@ ${params.filesSummary
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -1401,6 +1869,7 @@ export async function runFileAssistAgent(params: {
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{ explanation: string; updatedContent?: string; modelUsed?: string }> {
   const systemInstruction = `Você é um engenheiro especialista em Add-ons para Minecraft Bedrock (${params.targetVersion}).
 Responda sempre em português brasileiro.
@@ -1424,6 +1893,7 @@ ${params.currentContent.slice(0, 12000)}`,
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     responseSchema: {
       type: Type.OBJECT,
       properties: {
@@ -1453,6 +1923,7 @@ export async function runConversationProgressionAgent(params: {
   allowFallback?: boolean;
   customApiKey?: string;
   customProvider?: string;
+  signal?: AbortSignal;
 }): Promise<{
   reply: string;
   modelUsed: string;
@@ -1494,9 +1965,9 @@ Sua função é evoluir, atualizar, balancear, expandir e corrigir continuamente
 Regras técnicas obrigatórias (independentemente do modelo usado):
 - Responda sempre em português brasileiro claro e objetivo no campo "reply".
 - Para cada arquivo criado ou atualizado, forneça o conteúdo COMPLETO, válido e bem formatado em "fileChanges" (nunca use "..." ou truncamento).
-- Preserve os UUIDs existentes no behavior_pack/manifest.json e resource_pack/manifest.json a menos que esteja adicionando um novo módulo script (neste caso gere UUIDs v4 válidos e adicione dependência "@minecraft/server": "1.14.0").
+- Preserve os UUIDs existentes no behavior_pack/manifest.json e resource_pack/manifest.json a menos que esteja adicionando um novo módulo script (neste caso gere UUIDs v4 válidos e adicione dependência "@minecraft/server": "1.18.0").
 - Mantenha identificadores consistentes entre Behavior Pack e Resource Pack usando o namespace "${ns}".
-- Para blocos e entidades em ${params.targetVersion}, use format_version "${params.targetVersion}" e componentes oficiais (ex: minecraft:destructible_by_mining, minecraft:geometry, minecraft:material_instances, minecraft:tags). Para client_entity use "1.10.0"; geometria "1.12.0"; animações/render_controllers "1.8.0"; receitas "1.20.10".
+- Para blocos e entidades em ${params.targetVersion}, use format_version "${params.targetVersion}" e componentes oficiais (ex: minecraft:destructible_by_mining, minecraft:geometry, minecraft:material_instances, minecraft:tags, minecraft:collision_box). Para client_entity use "1.10.0"; geometria "1.12.0"; animações/render_controllers "1.8.0"; receitas "1.20.10" (com array "unlock").
 - Nos arquivos JSON do Resource Pack (terrain_texture.json, item_texture.json, entity), referencie texturas SEM ".png" e SEM prefixo "resource_pack/" (ex: "textures/items/espada_rubi").
 - Se criar novos blocos, itens ou entidades que precisem de nova textura PNG, inclua-as no array "texturesToGenerate" e atualize também terrain_texture.json / item_texture.json / client_entity correspondente.
 - Em "suggestedNextPrompts", sugira estritamente de 3 a 4 próximas ideias hiper-específicas citando explicitamente o sujeito, item, bloco, criatura ou mecânica discutida na conversa (ex: se falar de golfinho, sugira saltos acrobáticos ou velocidade na água; se falar de espada de rubi, sugira receita ou ataque com raio). NUNCA use sugestões genéricas ("Adicionar um novo item especial", "Criar evento em Script API", "Balancear atributos").`;
@@ -1523,6 +1994,7 @@ ${params.instruction}`;
     allowFallback: params.allowFallback,
     customApiKey: params.customApiKey,
     customProvider: params.customProvider,
+    signal: params.signal,
     timeoutBoostMs: 6000,
     maxTokens: 10000,
     responseSchema: {
@@ -1566,10 +2038,34 @@ ${params.instruction}`;
 
   const normalized = normalizeProgressionResponse(parsed, existingPaths);
 
-  // Gerar texturas PNG binárias reais em paralelo (com limite de 15s e fallback procedural imediato)
-  const finalChanges: ConversationFileDelta[] = [...normalized.fileChanges];
+  const findGeoForEntityTexture = (texPath: string): { bones?: BedrockBone[]; textureWidth?: number } => {
+    const texSlug = texPath.split('/').pop()?.replace(/\.png$/i, '') || '';
+    const candidates = [
+      ...normalized.fileChanges.filter((c) => c.action !== 'delete' && c.path.endsWith('.geo.json')),
+      ...params.projectFiles.filter((f) => f.path.endsWith('.geo.json')),
+    ];
+    const match =
+      candidates.find((c) => texSlug && c.path.toLowerCase().includes(texSlug.toLowerCase())) ?? candidates[0];
+    if (!match?.content) return {};
+    try {
+      const geo = JSON.parse(match.content) as BedrockGeometryModel;
+      const entry = geo['minecraft:geometry']?.[0];
+      return {
+        bones: entry?.bones,
+        textureWidth: entry?.description?.texture_width,
+      };
+    } catch {
+      return {};
+    }
+  };
+
+  // Gerar texturas PNG binárias reais em paralelo (com limite de 15s e fallback procedural imediato; pack_icon.png é renderizado em 3D)
   const textureDeltas = await Promise.all(
-    normalized.texturesToGenerate.slice(0, 2).map(async (tex): Promise<ConversationFileDelta> => {
+    normalized.texturesToGenerate
+      .filter((tex) => tex.category !== 'pack_icon' && !tex.path.toLowerCase().endsWith('pack_icon.png'))
+      .slice(0, 3)
+      .map(async (tex): Promise<ConversationFileDelta> => {
+      const geoInfo = tex.category === 'entity' ? findGeoForEntityTexture(tex.path) : {};
       try {
         const texResult = await withTimeout(
           runTextureAgent({
@@ -1577,10 +2073,13 @@ ${params.instruction}`;
             category: tex.category,
             size: tex.size,
             mode: params.textureMode === 'hd-image' ? 'hd-image' : 'pixel-art',
+            bones: geoInfo.bones,
+            textureWidth: geoInfo.textureWidth,
             preferredModel: params.preferredModel,
             allowFallback: params.allowFallback,
             customApiKey: params.customApiKey,
             customProvider: params.customProvider,
+            signal: params.signal,
           }),
           15000,
           `Textura ${tex.path}`,
@@ -1602,6 +2101,8 @@ ${params.instruction}`;
           prompt: tex.prompt,
           category: tex.category,
           size: dim,
+          bones: geoInfo.bones,
+          textureWidth: geoInfo.textureWidth,
         });
         const fallbackBase64 = createPixelGridPngBase64(dim, generated.paletteMap, generated.rows);
         return {
@@ -1614,7 +2115,38 @@ ${params.instruction}`;
       }
     }),
   );
-  finalChanges.push(...textureDeltas);
+
+  // Repair, merge catalogs and cross-link all non-delete text deltas against current project files
+  const deleteDeltas = normalized.fileChanges.filter((c) => c.action === 'delete');
+  const textDeltas = normalized.fileChanges.filter((c) => c.action !== 'delete' && c.kind !== 'binary');
+  const deleteSet = new Set(deleteDeltas.map((d) => d.path));
+  const activeExisting = params.projectFiles.filter((f) => !deleteSet.has(normalizeProjectPath(f.path)));
+
+  const repairedTextEntries =
+    textDeltas.length > 0
+      ? repairAndLinkAddonFiles({
+          files: textDeltas.map((d) => ({
+            path: d.path,
+            content: d.content ?? '',
+            explanation: d.explanation,
+          })),
+          existingFiles: activeExisting,
+          binaryPaths: textureDeltas.map((t) => t.path),
+          addonName: params.projectName,
+          namespace: ns,
+          targetVersion: params.targetVersion,
+        })
+      : [];
+
+  const finalTextDeltas: ConversationFileDelta[] = repairedTextEntries.map((entry) => ({
+    path: entry.path,
+    action: existingPaths.has(entry.path) ? 'update' : 'create',
+    kind: 'text',
+    content: entry.content,
+    explanation: entry.explanation || 'Arquivo validado e sincronizado.',
+  }));
+
+  const finalChanges: ConversationFileDelta[] = [...finalTextDeltas, ...deleteDeltas, ...textureDeltas];
 
   const filteredSuggestions = normalized.suggestedNextPrompts.filter((s) => !isGenericSuggestion(s));
   const suggestedNextPrompts =

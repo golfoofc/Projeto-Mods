@@ -1,14 +1,20 @@
-import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase';
+import { BEDROCK_COMPATIBILITY_REGISTRY } from '../data/compatibilityKnowledgeBase.ts';
 import type {
   AddonProject,
   AutoFixProposal,
+  BedrockGeometryModel,
   ProjectFile,
   ValidationIssue,
   ValidationStatus,
-} from '../types/addon';
-import { isUnsafePath } from './pathUtils';
-import { createProceduralIconPngBase64, isPngHeaderValid, base64ToUint8Array } from './pngHelper';
-import { generateDistinctUuids, generateUuid, isValidUuid } from './uuid';
+} from '../types/addon.ts';
+import {
+  sanitizeAndPackBedrockGeometry,
+  stripResourcePackTextureRef,
+} from './bedrockAddonRepair.ts';
+import { collectAllUvRects } from './bedrockGeometry.ts';
+import { isUnsafePath } from './pathUtils.ts';
+import { createProceduralIconPngBase64, isPngHeaderValid, base64ToUint8Array } from './pngHelper.ts';
+import { generateDistinctUuids, generateUuid, isValidUuid } from './uuid.ts';
 
 function findLineColFromJsonError(source: string, message: string): { line?: number; column?: number } {
   const posMatch = message.match(/position\s+(\d+)/i);
@@ -51,14 +57,35 @@ function parseVersionTuple(versionStr: string): [number, number, number] {
   return [major, minor, patch];
 }
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'await',
+  'yield',
+  'typeof',
+  'void',
+  'delete',
+  'in',
+  'of',
+  'else',
+  'do',
+  'new',
+  'export',
+  'default',
+]);
+
 function checkJsSyntaxStatically(source: string): { valid: boolean; message?: string; line?: number } {
-  // Pure static bracket/quote/brace balance & ES module sanity check (never uses eval or Function)
-  const stack: Array<{ ch: string; line: number }> = [];
+  // Pure static bracket/quote/brace/regex/template-interpolation check (never uses eval or Function)
+  const stack: Array<{ ch: string; line: number; templateResume?: boolean }> = [];
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
   let inLineComment = false;
   let inBlockComment = false;
+  let inRegex = false;
+  let inRegexCharClass = false;
+  let canStartRegex = true;
   let line = 1;
 
   for (let i = 0; i < source.length; i++) {
@@ -68,6 +95,9 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
     if (ch === '\n') {
       line++;
       inLineComment = false;
+      if (inRegex) {
+        return { valid: false, message: 'Expressão regular não fechada no script.', line: line - 1 };
+      }
       continue;
     }
     if (inLineComment) continue;
@@ -78,12 +108,37 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
       }
       continue;
     }
+    if (inRegex) {
+      if (ch === '\\') {
+        if (next === '\n' || next === undefined) {
+          return { valid: false, message: 'Expressão regular não fechada no script.', line };
+        }
+        i++;
+        continue;
+      }
+      if (ch === '[' && !inRegexCharClass) {
+        inRegexCharClass = true;
+        continue;
+      }
+      if (ch === ']' && inRegexCharClass) {
+        inRegexCharClass = false;
+        continue;
+      }
+      if (ch === '/' && !inRegexCharClass) {
+        inRegex = false;
+        canStartRegex = false;
+      }
+      continue;
+    }
     if (inSingle) {
       if (ch === '\\') {
         i++;
         continue;
       }
-      if (ch === "'") inSingle = false;
+      if (ch === "'") {
+        inSingle = false;
+        canStartRegex = false;
+      }
       continue;
     }
     if (inDouble) {
@@ -91,7 +146,10 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
         i++;
         continue;
       }
-      if (ch === '"') inDouble = false;
+      if (ch === '"') {
+        inDouble = false;
+        canStartRegex = false;
+      }
       continue;
     }
     if (inTemplate) {
@@ -99,7 +157,17 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
         i++;
         continue;
       }
-      if (ch === '`') inTemplate = false;
+      if (ch === '$' && next === '{') {
+        inTemplate = false;
+        stack.push({ ch: '{', line, templateResume: true });
+        canStartRegex = true;
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        inTemplate = false;
+        canStartRegex = false;
+      }
       continue;
     }
 
@@ -111,6 +179,11 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
     if (ch === '/' && next === '*') {
       inBlockComment = true;
       i++;
+      continue;
+    }
+    if (ch === '/' && canStartRegex) {
+      inRegex = true;
+      inRegexCharClass = false;
       continue;
     }
     if (ch === "'") {
@@ -128,7 +201,10 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
 
     if (ch === '(' || ch === '{' || ch === '[') {
       stack.push({ ch, line });
-    } else if (ch === ')' || ch === '}' || ch === ']') {
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === ')' || ch === '}' || ch === ']') {
       const top = stack.pop();
       if (!top) {
         return { valid: false, message: `Delimitador "${ch}" sem abertura correspondente.`, line };
@@ -144,9 +220,49 @@ function checkJsSyntaxStatically(source: string): { valid: boolean; message?: st
           line,
         };
       }
+      if (top.templateResume) {
+        inTemplate = true;
+      } else {
+        canStartRegex = ch === '}';
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < source.length && /[A-Za-z0-9_$]/.test(source[end])) {
+        end++;
+      }
+      const ident = source.slice(i, end);
+      canStartRegex = REGEX_PREFIX_KEYWORDS.has(ident);
+      i = end - 1;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let end = i + 1;
+      while (end < source.length && /[0-9A-Za-z_.]/.test(source[end])) {
+        end++;
+      }
+      canStartRegex = false;
+      i = end - 1;
+      continue;
+    }
+
+    if (',;:+-*/%=!&|?~^<>'.includes(ch)) {
+      canStartRegex = true;
+    } else {
+      canStartRegex = false;
     }
   }
 
+  if (inRegex) {
+    return { valid: false, message: 'Expressão regular não fechada no script.', line };
+  }
   if (inSingle || inDouble || inTemplate) {
     return { valid: false, message: 'String literal não fechada no script.', line };
   }
@@ -299,6 +415,18 @@ export function validateProject(project: AddonProject): ValidationStatus {
   }
 
   // Collect resource definitions
+  const terrainTexObj = parsedJsonByPath.get('resource_pack/textures/terrain_texture.json');
+  const terrainTexData =
+    terrainTexObj?.texture_data && typeof terrainTexObj.texture_data === 'object'
+      ? (terrainTexObj.texture_data as Record<string, unknown>)
+      : null;
+  const itemTexObj = parsedJsonByPath.get('resource_pack/textures/item_texture.json');
+  const itemTexData =
+    itemTexObj?.texture_data && typeof itemTexObj.texture_data === 'object'
+      ? (itemTexObj.texture_data as Record<string, unknown>)
+      : null;
+  const definedClientEntities = new Set<string>();
+
   for (const [path, obj] of parsedJsonByPath.entries()) {
     if (path.startsWith('resource_pack/models/') && Array.isArray(obj['minecraft:geometry'])) {
       for (const geo of obj['minecraft:geometry'] as Array<Record<string, unknown>>) {
@@ -306,6 +434,44 @@ export function validateProject(project: AddonProject): ValidationStatus {
         if (typeof desc?.identifier === 'string') {
           definedGeometries.add(desc.identifier);
         }
+        const texW = Number(desc?.texture_width) || 64;
+        const texH = Number(desc?.texture_height) || 64;
+        const rawBones = Array.isArray(geo?.bones) ? (geo.bones as Array<Record<string, unknown>>) : [];
+        const boneNames = new Set(rawBones.map((b) => String(b?.name || '')));
+        for (const b of rawBones) {
+          if (typeof b?.parent === 'string' && b.parent && !boneNames.has(b.parent)) {
+            addIssue({
+              category: 'resources',
+              severity: 'warning',
+              message: `Osso "${String(b.name)}" referencia parent inexistente "${b.parent}".`,
+              filePath: path,
+              suggestedFix: 'Corrigir hierarquia de ossos e reempacotar UVs.',
+              autoFixId: 'fix-geo-uv-bounds',
+            });
+            break;
+          }
+        }
+        const rects = collectAllUvRects(rawBones as unknown as Parameters<typeof collectAllUvRects>[0]);
+        const hasOutOfBoundsUv = rects.some(
+          (r) => r.x < 0 || r.y < 0 || r.x + r.w > texW || r.y + r.h > texH,
+        );
+        if (hasOutOfBoundsUv) {
+          addIssue({
+            category: 'resources',
+            severity: 'warning',
+            message: `Mapeamento UV excede os limites da textura (${texW}x${texH} px).`,
+            filePath: path,
+            suggestedFix: 'Reempacotar UVs automaticamente dentro da folha da textura.',
+            autoFixId: 'fix-geo-uv-bounds',
+          });
+        }
+      }
+    }
+    if (path.startsWith('resource_pack/entity/')) {
+      const ce = obj['minecraft:client_entity'] as Record<string, unknown> | undefined;
+      const ceDesc = ce?.description as Record<string, unknown> | undefined;
+      if (typeof ceDesc?.identifier === 'string') {
+        definedClientEntities.add(ceDesc.identifier);
       }
     }
     if (path.startsWith('resource_pack/render_controllers/') && obj.render_controllers && typeof obj.render_controllers === 'object') {
@@ -563,25 +729,55 @@ export function validateProject(project: AddonProject): ValidationStatus {
         });
       }
       const ent = obj['minecraft:entity'] as Record<string, unknown> | undefined;
-      if (!ent || !ent.description || !(ent.description as Record<string, unknown>).identifier) {
+      const entDesc = ent?.description as Record<string, unknown> | undefined;
+      if (!ent || !entDesc || !entDesc.identifier) {
         addIssue({
           category: 'json',
           severity: 'error',
           message: 'Entidade BP deve conter "minecraft:entity.description.identifier".',
           filePath: path,
         });
-      } else if (ent.components && typeof ent.components === 'object') {
-        const entComps = ent.components as Record<string, unknown>;
-        if ('minecraft:behavior.follow_target_captain' in entComps) {
+      } else {
+        const entId = String(entDesc.identifier);
+        if (!entId.includes(':')) {
           addIssue({
             category: 'compatibility',
             severity: 'warning',
-            message: 'IA descontinuada "behavior.follow_target_captain". No formato 1.26.20+, use "behavior.follow_target_leader".',
+            message: `Identificador de entidade "${entId}" deve usar o formato "namespace:nome".`,
             filePath: path,
-            line: findKeyLine(raw, 'follow_target_captain'),
-            suggestedFix: 'Migrar para minecraft:behavior.follow_target_leader.',
-            autoFixId: 'fix-deprecated-follow-captain',
           });
+        }
+        if (rpFiles.length > 0 && entDesc.is_spawnable !== false && !definedClientEntities.has(entId)) {
+          addIssue({
+            category: 'resources',
+            severity: 'warning',
+            message: `Entidade "${entId}" não possui client_entity correspondente em resource_pack/entity/ e ficará invisível no jogo.`,
+            filePath: path,
+          });
+        }
+        if (ent.components && typeof ent.components === 'object') {
+          const entComps = ent.components as Record<string, unknown>;
+          if ('minecraft:behavior.follow_target_captain' in entComps) {
+            addIssue({
+              category: 'compatibility',
+              severity: 'warning',
+              message: 'IA descontinuada "behavior.follow_target_captain". No formato 1.26.20+, use "behavior.follow_target_leader".',
+              filePath: path,
+              line: findKeyLine(raw, 'follow_target_captain'),
+              suggestedFix: 'Migrar para minecraft:behavior.follow_target_leader.',
+              autoFixId: 'fix-deprecated-follow-captain',
+            });
+          }
+          if (!('minecraft:collision_box' in entComps)) {
+            addIssue({
+              category: 'compatibility',
+              severity: 'warning',
+              message: 'Entidade BP sem "minecraft:collision_box": o mob não terá caixa de colisão nem hitbox no jogo.',
+              filePath: path,
+              suggestedFix: 'Adicionar minecraft:collision_box padrão à entidade.',
+              autoFixId: 'fix-entity-collision-box',
+            });
+          }
         }
       }
     }
@@ -620,6 +816,22 @@ export function validateProject(project: AddonProject): ValidationStatus {
             autoFixId: 'fix-deprecated-block-tags',
           });
         }
+        if (rpFiles.length > 0 && comps['minecraft:material_instances'] && typeof comps['minecraft:material_instances'] === 'object') {
+          for (const mat of Object.values(comps['minecraft:material_instances'] as Record<string, unknown>)) {
+            if (mat && typeof mat === 'object') {
+              const texKey = (mat as Record<string, unknown>).texture;
+              if (typeof texKey === 'string' && terrainTexData && !(texKey in terrainTexData)) {
+                addIssue({
+                  category: 'resources',
+                  severity: 'warning',
+                  message: `Textura de bloco "${texKey}" não está registrada em resource_pack/textures/terrain_texture.json.`,
+                  filePath: path,
+                  line: findKeyLine(raw, texKey),
+                });
+              }
+            }
+          }
+        }
       }
     }
 
@@ -632,6 +844,24 @@ export function validateProject(project: AddonProject): ValidationStatus {
           message: 'Item personalizado deve conter "minecraft:item.description.identifier".',
           filePath: path,
         });
+      } else if (rpFiles.length > 0 && item.components && typeof item.components === 'object') {
+        const iconComp = (item.components as Record<string, unknown>)['minecraft:icon'];
+        const iconKey =
+          typeof iconComp === 'string'
+            ? iconComp
+            : iconComp && typeof iconComp === 'object'
+              ? ((iconComp as Record<string, unknown>).textures as Record<string, unknown> | undefined)?.default ??
+                (iconComp as Record<string, unknown>).texture
+              : null;
+        if (typeof iconKey === 'string' && itemTexData && !(iconKey in itemTexData)) {
+          addIssue({
+            category: 'resources',
+            severity: 'warning',
+            message: `Ícone de item "${iconKey}" não está registrado em resource_pack/textures/item_texture.json.`,
+            filePath: path,
+            line: findKeyLine(raw, iconKey),
+          });
+        }
       }
     }
 
@@ -642,6 +872,129 @@ export function validateProject(project: AddonProject): ValidationStatus {
         message: 'Biomas personalizados podem exigir recursos experimentais habilitados nas configurações do mundo Bedrock.',
         filePath: path,
       });
+    }
+
+    if (path.startsWith('behavior_pack/recipes/')) {
+      const recipeKeys = [
+        'minecraft:recipe_shaped',
+        'minecraft:recipe_shapeless',
+        'minecraft:recipe_furnace',
+        'minecraft:recipe_brewing_mix',
+        'minecraft:recipe_brewing_container',
+        'minecraft:recipe_smithing_transform',
+        'minecraft:recipe_smithing_trim',
+      ];
+      if (!obj.format_version) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Receita sem "format_version".',
+          filePath: path,
+        });
+      }
+      if (!recipeKeys.some((k) => Boolean(obj[k] && typeof obj[k] === 'object'))) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Receita Bedrock deve declarar um tipo oficial (ex: minecraft:recipe_shaped, minecraft:recipe_shapeless ou minecraft:recipe_furnace).',
+          filePath: path,
+        });
+      } else {
+        const verStr = String(obj.format_version || '1.20.10');
+        const [maj, min, pat] = parseVersionTuple(verStr);
+        const needsUnlock = maj > 1 || (maj === 1 && (min > 20 || (min === 20 && pat >= 10)));
+        const craftingBody = (obj['minecraft:recipe_shaped'] ?? obj['minecraft:recipe_shapeless']) as
+          | Record<string, unknown>
+          | undefined;
+        if (
+          needsUnlock &&
+          craftingBody &&
+          (!Array.isArray(craftingBody.unlock) || craftingBody.unlock.length === 0)
+        ) {
+          addIssue({
+            category: 'compatibility',
+            severity: 'error',
+            message: 'Receitas Bedrock 1.20.10+ exigem o array "unlock" para desbloqueio automático no livro de receitas.',
+            filePath: path,
+            suggestedFix: 'Gerar campo unlock automaticamente a partir dos ingredientes da receita.',
+            autoFixId: 'fix-recipe-unlock',
+          });
+        }
+      }
+    }
+
+    if (path.startsWith('behavior_pack/loot_tables/')) {
+      if (!Array.isArray(obj.pools)) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Loot table deve conter o array "pools".',
+          filePath: path,
+        });
+      }
+    }
+
+    if (path.startsWith('behavior_pack/spawn_rules/')) {
+      if (!obj.format_version) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Spawn rule sem "format_version".',
+          filePath: path,
+        });
+      }
+      const spawnRules = obj['minecraft:spawn_rules'] as Record<string, unknown> | undefined;
+      const srDesc = spawnRules?.description as Record<string, unknown> | undefined;
+      if (!spawnRules || !srDesc || !srDesc.identifier) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Spawn rule deve conter "minecraft:spawn_rules.description.identifier".',
+          filePath: path,
+        });
+      }
+    }
+
+    if (path.startsWith('resource_pack/animations/')) {
+      if (!obj.format_version) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Arquivo de animação sem "format_version".',
+          filePath: path,
+        });
+      }
+      if (!obj.animations || typeof obj.animations !== 'object' || Array.isArray(obj.animations)) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Arquivo de animação deve conter o objeto "animations".',
+          filePath: path,
+        });
+      }
+    }
+
+    if (path.startsWith('resource_pack/animation_controllers/')) {
+      if (!obj.format_version) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Controlador de animação sem "format_version".',
+          filePath: path,
+        });
+      }
+      if (
+        !obj.animation_controllers ||
+        typeof obj.animation_controllers !== 'object' ||
+        Array.isArray(obj.animation_controllers)
+      ) {
+        addIssue({
+          category: 'json',
+          severity: 'error',
+          message: 'Controlador de animação deve conter o objeto "animation_controllers".',
+          filePath: path,
+        });
+      }
     }
 
     // D. Resource references
@@ -689,8 +1042,21 @@ export function validateProject(project: AddonProject): ValidationStatus {
         const textures = desc.textures as Record<string, string> | undefined;
         if (textures) {
           for (const [texKey, texRef] of Object.entries(textures)) {
-            const fullPng = `resource_pack/${texRef}.png`;
-            if (!files[fullPng] && !files[`resource_pack/${texRef}.tga`]) {
+            if (typeof texRef !== 'string') continue;
+            if (texRef.startsWith('resource_pack/') || /\.(png|tga)$/i.test(texRef)) {
+              addIssue({
+                category: 'resources',
+                severity: 'error',
+                message: `Caminho de textura "${texRef}" em client_entity não deve incluir "resource_pack/" nem extensão ".png".`,
+                filePath: path,
+                line: findKeyLine(raw, texKey),
+                suggestedFix: 'Normalizar caminho relativo da textura.',
+                autoFixId: 'fix-rp-texture-paths',
+              });
+            }
+            const cleanRef = stripResourcePackTextureRef(texRef);
+            const fullPng = `resource_pack/${cleanRef}.png`;
+            if (!files[fullPng] && !files[`resource_pack/${cleanRef}.tga`]) {
               addIssue({
                 category: 'resources',
                 severity: 'error',
@@ -790,6 +1156,19 @@ export function validateProject(project: AddonProject): ValidationStatus {
     }
   }
 
+  // Localization languages.json check when .lang files exist
+  const hasLangFiles = filePaths.some((p) => /^resource_pack\/texts\/[^/]+\.lang$/i.test(p));
+  if (hasLangFiles && !files['resource_pack/texts/languages.json']) {
+    addIssue({
+      category: 'resources',
+      severity: 'warning',
+      message: 'Arquivos .lang encontrados em resource_pack/texts/, mas languages.json está ausente.',
+      filePath: 'resource_pack/texts/languages.json',
+      suggestedFix: 'Criar resource_pack/texts/languages.json com ["pt_BR", "en_US"].',
+      autoFixId: 'fix-missing-languages-json',
+    });
+  }
+
   // E. Script checks (never executes untrusted scripts)
   const scriptPaths = filePaths.filter(
     (p) => p.startsWith('behavior_pack/scripts/') && (p.endsWith('.js') || p.endsWith('.mjs')),
@@ -882,6 +1261,26 @@ export function generateAutoFixForIssue(
       description: `Criar ${targetPath} válido com format_version 2 e UUIDs exclusivos.`,
       beforeContent: project.files[targetPath]?.content ?? '(arquivo inexistente)',
       afterContent: nextContent,
+    };
+  }
+
+  if (fixId === 'fix-missing-languages-json') {
+    const langs = Array.from(
+      new Set(
+        Object.keys(project.files)
+          .map((p) => p.match(/^resource_pack\/texts\/([^/]+)\.lang$/i)?.[1])
+          .filter((x): x is string => Boolean(x)),
+      ),
+    );
+    if (langs.length === 0) {
+      langs.push('pt_BR', 'en_US');
+    }
+    return {
+      issueId: issue.id,
+      filePath: 'resource_pack/texts/languages.json',
+      description: 'Criar resource_pack/texts/languages.json com os idiomas declarados no pacote.',
+      beforeContent: project.files['resource_pack/texts/languages.json']?.content ?? '(arquivo inexistente)',
+      afterContent: JSON.stringify(langs, null, 2),
     };
   }
 
@@ -1093,6 +1492,105 @@ export function generateAutoFixForIssue(
         issueId: issue.id,
         filePath: issue.filePath,
         description: 'Consolidar tags de bloco no componente oficial minecraft:tags (1.26.20+).',
+        beforeContent: raw,
+        afterContent: JSON.stringify(parsed, null, 2),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (fixId === 'fix-entity-collision-box') {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const ent = (parsed['minecraft:entity'] ?? {}) as Record<string, unknown>;
+      const comps = (ent.components ?? {}) as Record<string, unknown>;
+      comps['minecraft:collision_box'] = { width: 0.9, height: 1.4 };
+      ent.components = comps;
+      parsed['minecraft:entity'] = ent;
+      return {
+        issueId: issue.id,
+        filePath: issue.filePath,
+        description: 'Adicionar minecraft:collision_box padrão à entidade.',
+        beforeContent: raw,
+        afterContent: JSON.stringify(parsed, null, 2),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (fixId === 'fix-recipe-unlock') {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const rKey of ['minecraft:recipe_shaped', 'minecraft:recipe_shapeless']) {
+        const body = parsed[rKey] as Record<string, unknown> | undefined;
+        if (!body) continue;
+        const unlocks: Array<{ item: string }> = [];
+        const seen = new Set<string>();
+        const pushItem = (val: unknown) => {
+          if (typeof val === 'string' && val.trim() && !seen.has(val.trim())) {
+            seen.add(val.trim());
+            unlocks.push({ item: val.trim() });
+          }
+        };
+        if (body.key && typeof body.key === 'object') {
+          for (const kVal of Object.values(body.key as Record<string, unknown>)) {
+            if (kVal && typeof kVal === 'object') pushItem((kVal as Record<string, unknown>).item);
+          }
+        }
+        if (Array.isArray(body.ingredients)) {
+          for (const ing of body.ingredients as Array<unknown>) {
+            if (ing && typeof ing === 'object') pushItem((ing as Record<string, unknown>).item);
+          }
+        }
+        body.unlock = unlocks.length > 0 ? unlocks.slice(0, 3) : [{ item: 'minecraft:crafting_table' }];
+      }
+      return {
+        issueId: issue.id,
+        filePath: issue.filePath,
+        description: 'Adicionar campo unlock obrigatório para Bedrock 1.20.10+.',
+        beforeContent: raw,
+        afterContent: JSON.stringify(parsed, null, 2),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (fixId === 'fix-geo-uv-bounds') {
+    try {
+      const parsed = JSON.parse(raw) as BedrockGeometryModel;
+      const fixed = sanitizeAndPackBedrockGeometry(parsed);
+      return {
+        issueId: issue.id,
+        filePath: issue.filePath,
+        description: 'Reempacotar UVs e limpar hierarquia de ossos na geometria 3D.',
+        beforeContent: raw,
+        afterContent: JSON.stringify(fixed, null, 2),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (fixId === 'fix-rp-texture-paths') {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const ce = parsed['minecraft:client_entity'] as Record<string, unknown> | undefined;
+      const desc = ce?.description as Record<string, unknown> | undefined;
+      const texs = desc?.textures as Record<string, unknown> | undefined;
+      if (texs) {
+        for (const [k, v] of Object.entries(texs)) {
+          if (typeof v === 'string') {
+            texs[k] = stripResourcePackTextureRef(v);
+          }
+        }
+      }
+      return {
+        issueId: issue.id,
+        filePath: issue.filePath,
+        description: 'Remover prefixo resource_pack/ e extensão .png das referências de textura.',
         beforeContent: raw,
         afterContent: JSON.stringify(parsed, null, 2),
       };

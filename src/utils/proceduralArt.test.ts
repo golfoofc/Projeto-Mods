@@ -126,7 +126,7 @@ describe('Anatomical Geometry & Exclusive Procedural Art', () => {
       './bedrockGeometry.ts'
     );
     const { createSpawnEggPngBase64 } = await import('./pngHelper.ts');
-    const { detectTextureCategory } = await import('../components/ModelStudioView.tsx');
+    const { detectTextureCategory } = await import('./bedrockGeometry.ts');
 
     // Spawn Egg geometry validation
     const eggGeo = createSpawnEggGeometry();

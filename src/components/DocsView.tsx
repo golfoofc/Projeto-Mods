@@ -101,7 +101,7 @@ export const DocsView: React.FC = () => {
 
           <div className="rounded-md border border-[#232B3B] bg-[#0E131C] p-3">
             <div className="font-semibold text-sky-400">2. Entidades & Blocos BP</div>
-            <div className="mt-1 font-mono text-emerald-300">format_version: "1.26.0"</div>
+            <div className="mt-1 font-mono text-emerald-300">format_version: "1.26.20"</div>
             <div className="font-mono text-slate-400">minecraft:custom_components</div>
             <p className="mt-1.5 text-[11px] text-slate-400">
               Usa componentes estáveis modernos sem risco de quebra por flags experimentais.

@@ -54,8 +54,10 @@ import {
   activateServerReforma,
   applyServerAccessBan,
   clearServerSuspensionRemote,
+  fetchGolfoStatus,
   fetchServerAccessBans,
   removeServerAccessBan,
+  setupInitialGolfoCode,
   verifyAndDeactivateServerReforma,
   verifyGolfoAccessCode,
   type BanScope,
@@ -121,6 +123,12 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
   const [showAccessCode, setShowAccessCode] = useState(false);
   const [verifyingCode, setVerifyingCode] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
+  const [golfoStatusLoading, setGolfoStatusLoading] = useState(false);
+  const [golfoCodeConfigured, setGolfoCodeConfigured] = useState(true);
+  const [initialSetupCode, setInitialSetupCode] = useState('');
+  const [initialSetupConfirm, setInitialSetupConfirm] = useState('');
+  const [settingUpCode, setSettingUpCode] = useState(false);
+  const [setupSuccessMsg, setSetupSuccessMsg] = useState<string | null>(null);
 
   // Panel tabs & countdown
   const [activeTab, setActiveTab] = useState<'reformas' | 'users'>('reformas');
@@ -194,6 +202,25 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || isUnlocked) return;
+    let active = true;
+    setGolfoStatusLoading(true);
+    setGateError(null);
+    setSetupSuccessMsg(null);
+    void fetchGolfoStatus()
+      .then((status) => {
+        if (!active) return;
+        setGolfoCodeConfigured(status.codeConfigured);
+      })
+      .finally(() => {
+        if (active) setGolfoStatusLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, isUnlocked]);
 
   // Preenche resumo de mudanças ao detectar reforma ativa
   useEffect(() => {
@@ -388,6 +415,39 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handleSetupInitialCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = initialSetupCode.trim();
+    if (clean.length < 8) {
+      setGateError('O código inicial deve ter pelo menos 8 caracteres.');
+      return;
+    }
+    if (clean !== initialSetupConfirm.trim()) {
+      setGateError('Os dois campos do código não coincidem.');
+      return;
+    }
+    setSettingUpCode(true);
+    setGateError(null);
+    setSetupSuccessMsg(null);
+    try {
+      const res = await setupInitialGolfoCode(clean);
+      if (!res.success) {
+        setGateError(res.error || 'Falha ao definir o código inicial da Área Golfo.');
+        return;
+      }
+      setGolfoCodeConfigured(true);
+      setInitialSetupCode('');
+      setInitialSetupConfirm('');
+      setSetupSuccessMsg('Código configurado com segurança! Digite-o abaixo para desbloquear o painel.');
+    } catch (err) {
+      setGateError(
+        err instanceof Error ? err.message : 'Erro ao configurar código com o servidor.',
+      );
+    } finally {
+      setSettingUpCode(false);
+    }
+  };
+
   const handleVerifyAccessCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = accessCode.trim();
@@ -398,6 +458,7 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
 
     setVerifyingCode(true);
     setGateError(null);
+    setSetupSuccessMsg(null);
     try {
       const identity = await getDeviceIdentity().catch(() => null);
       const result = await verifyGolfoAccessCode({
@@ -410,6 +471,15 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
 
       if (!result.authorized) {
         setAccessCode('');
+        if (result.code === 'GOLFO_CODE_NOT_CONFIGURED') {
+          setGolfoCodeConfigured(false);
+          setGateError(result.error);
+          return;
+        }
+        if (!result.triggerSuspension) {
+          setGateError(result.error);
+          return;
+        }
         const suspInfo = await suspendUserForOneHour(
           user,
           result.reason,
@@ -823,68 +893,177 @@ export const GolfoAreaModal: React.FC<GolfoAreaModalProps> = ({
             </p>
           </div>
 
-          <form onSubmit={handleVerifyAccessCode} className="space-y-4">
-            <div>
-              <label
-                htmlFor="golfo-area-code-input"
-                className="block text-xs font-semibold text-slate-200"
-              >
-                Código Criptografado da Área Golfo
-              </label>
-              <div className="relative mt-1.5 flex items-center">
-                <input
-                  id="golfo-area-code-input"
-                  type={showAccessCode ? 'text' : 'password'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={accessCode}
-                  onChange={(e) => setAccessCode(e.target.value)}
-                  placeholder="Digite o código de acesso..."
-                  className="w-full rounded-xl border border-[#232B3B] bg-[#0B0E14] py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
-                />
+          {golfoStatusLoading ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+              <span>Verificando configuração da Área Golfo...</span>
+            </div>
+          ) : !golfoCodeConfigured ? (
+            isAdminGoogleEmail ? (
+              <form onSubmit={handleSetupInitialCode} className="space-y-4">
+                <div className="rounded-xl border border-sky-500/40 bg-sky-950/25 p-3.5 text-xs leading-relaxed text-sky-100">
+                  <strong className="text-sky-300">Configuração Inicial:</strong> Nenhum código da Área Golfo foi definido ainda neste ambiente. Crie abaixo o código mestre do desenvolvedor (mínimo 8 caracteres).
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="golfo-initial-code"
+                    className="block text-xs font-semibold text-slate-200"
+                  >
+                    Novo Código Mestre da Área Golfo
+                  </label>
+                  <input
+                    id="golfo-initial-code"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    value={initialSetupCode}
+                    onChange={(e) => setInitialSetupCode(e.target.value)}
+                    placeholder="Mínimo de 8 caracteres..."
+                    className="mt-1.5 w-full rounded-xl border border-[#232B3B] bg-[#0B0E14] px-3.5 py-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="golfo-initial-code-confirm"
+                    className="block text-xs font-semibold text-slate-200"
+                  >
+                    Confirmar Código Mestre
+                  </label>
+                  <input
+                    id="golfo-initial-code-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    value={initialSetupConfirm}
+                    onChange={(e) => setInitialSetupConfirm(e.target.value)}
+                    placeholder="Repita o código..."
+                    className="mt-1.5 w-full rounded-xl border border-[#232B3B] bg-[#0B0E14] px-3.5 py-2.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+
+                {gateError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300 animate-fade-in"
+                  >
+                    {gateError}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={settingUpCode}
+                    className="btn-interactive rounded-xl border border-[#232B3B] bg-[#0B0E14] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
+                  >
+                    Voltar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={settingUpCode || initialSetupCode.trim().length < 8}
+                    className="btn-interactive inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {settingUpCode ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-4 w-4" />
+                    )}
+                    <span>Salvar Código Mestre</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-amber-500/40 bg-amber-950/25 p-4 text-xs leading-relaxed text-amber-200">
+                  O código de acesso da Área Golfo ainda não foi configurado pelo administrador do aplicativo.
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="btn-interactive rounded-xl border border-[#232B3B] bg-[#0B0E14] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            <form onSubmit={handleVerifyAccessCode} className="space-y-4">
+              {setupSuccessMsg && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-300 animate-fade-in"
+                >
+                  {setupSuccessMsg}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="golfo-area-code-input"
+                  className="block text-xs font-semibold text-slate-200"
+                >
+                  Código Criptografado da Área Golfo
+                </label>
+                <div className="relative mt-1.5 flex items-center">
+                  <input
+                    id="golfo-area-code-input"
+                    type={showAccessCode ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={accessCode}
+                    onChange={(e) => setAccessCode(e.target.value)}
+                    placeholder="Digite o código de acesso..."
+                    className="w-full rounded-xl border border-[#232B3B] bg-[#0B0E14] py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-sky-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAccessCode((prev) => !prev)}
+                    aria-label={showAccessCode ? 'Ocultar código' : 'Mostrar código'}
+                    className="absolute right-2.5 rounded p-1 text-slate-400 hover:text-slate-200"
+                  >
+                    {showAccessCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {gateError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300 animate-fade-in"
+                >
+                  {gateError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowAccessCode((prev) => !prev)}
-                  aria-label={showAccessCode ? 'Ocultar código' : 'Mostrar código'}
-                  className="absolute right-2.5 rounded p-1 text-slate-400 hover:text-slate-200"
+                  onClick={onClose}
+                  disabled={verifyingCode}
+                  className="btn-interactive rounded-xl border border-[#232B3B] bg-[#0B0E14] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
                 >
-                  {showAccessCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  Voltar
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingCode || !accessCode.trim()}
+                  className="btn-interactive inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {verifyingCode ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-4 w-4" />
+                  )}
+                  <span>Desbloquear Painel (30 min)</span>
                 </button>
               </div>
-            </div>
-
-            {gateError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300 animate-fade-in"
-              >
-                {gateError}
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={verifyingCode}
-                className="btn-interactive rounded-xl border border-[#232B3B] bg-[#0B0E14] px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white"
-              >
-                Voltar
-              </button>
-              <button
-                type="submit"
-                disabled={verifyingCode || !accessCode.trim()}
-                className="btn-interactive inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
-              >
-                {verifyingCode ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <KeyRound className="h-4 w-4" />
-                )}
-                <span>Desbloquear Painel (30 min)</span>
-              </button>
-            </div>
-          </form>
+            </form>
+          )}
         </div>
       ) : (
         /* =================================================================

@@ -11,6 +11,43 @@ function encodeBase64Utf8(text: string): string {
   return btoa(binary);
 }
 
+export type FirebaseAuthTokenGetter = () => Promise<string | null>;
+
+let firebaseAuthTokenGetter: FirebaseAuthTokenGetter | null = null;
+
+export function registerFirebaseAuthTokenGetter(getter: FirebaseAuthTokenGetter): () => void {
+  firebaseAuthTokenGetter = getter;
+  return () => {
+    if (firebaseAuthTokenGetter === getter) {
+      firebaseAuthTokenGetter = null;
+    }
+  };
+}
+
+export async function getRegisteredFirebaseIdToken(): Promise<string | null> {
+  if (firebaseAuthTokenGetter) {
+    try {
+      const token = await firebaseAuthTokenGetter();
+      return typeof token === 'string' && token.trim() ? token.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    try {
+      const mod = await import('../services/firebase.ts');
+      const currentUser = mod.auth?.currentUser;
+      if (currentUser) {
+        const token = await currentUser.getIdToken();
+        return typeof token === 'string' && token.trim() ? token.trim() : null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export type AiTurnstileProvider = (opts?: {
   forceRefresh?: boolean;
   signal?: AbortSignal;
@@ -62,7 +99,8 @@ async function requestJson<T>(
   const isProtectedAiPost =
     method === 'POST' &&
     url.startsWith('/api/ai/') &&
-    url !== '/api/ai/select-model';
+    url !== '/api/ai/select-model' &&
+    !url.endsWith('/cancel');
 
   const maxAttempts = 2;
   let lastErr: unknown;
@@ -87,6 +125,13 @@ async function requestJson<T>(
   }
   if (!mergedHeaders.has('X-Requested-With')) {
     mergedHeaders.set('X-Requested-With', 'XMLHttpRequest');
+  }
+
+  if (url.startsWith('/api/') && !mergedHeaders.has('Authorization')) {
+    const idToken = await getRegisteredFirebaseIdToken();
+    if (idToken) {
+      mergedHeaders.set('Authorization', `Bearer ${idToken}`);
+    }
   }
 
   if (url.startsWith('/api/ai/')) {
@@ -309,6 +354,26 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function cancelAiJobOnServer(jobId: string): Promise<void> {
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    const idToken = await getRegisteredFirebaseIdToken();
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    await fetch(`/api/ai/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+    });
+  } catch {
+    // best-effort cancel
+  }
+}
+
 export async function postAiJob<T>(
   action: AiJobAction,
   payload: unknown,
@@ -344,12 +409,20 @@ export async function postAiJob<T>(
 
   while (Date.now() < deadline) {
     if (signal?.aborted) {
+      void cancelAiJobOnServer(startRes.jobId);
       const err = new Error('Operação cancelada pelo usuário.');
       err.name = 'AbortError';
       throw err;
     }
 
-    await abortableDelay(950, signal);
+    try {
+      await abortableDelay(950, signal);
+    } catch (delayErr) {
+      if ((delayErr as Error)?.name === 'AbortError' || signal?.aborted) {
+        void cancelAiJobOnServer(startRes.jobId);
+      }
+      throw delayErr;
+    }
 
     try {
       const statusData = await getJson<{
@@ -368,6 +441,7 @@ export async function postAiJob<T>(
       }
     } catch (pollErr) {
       if ((pollErr as Error)?.name === 'AbortError' || signal?.aborted) {
+        void cancelAiJobOnServer(startRes.jobId);
         throw pollErr;
       }
       const msg = pollErr instanceof Error ? pollErr.message.toLowerCase() : '';
@@ -387,5 +461,6 @@ export async function postAiJob<T>(
     }
   }
 
+  void cancelAiJobOnServer(startRes.jobId);
   throw new Error('A geração excedeu o tempo máximo de espera no servidor. Tente novamente.');
 }

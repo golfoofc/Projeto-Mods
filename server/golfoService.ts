@@ -5,10 +5,6 @@ import path from 'node:path';
 export const GOLFO_SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutos
 export const GOLFO_SUSPENSION_DURATION_MS = 60 * 60 * 1000; // 1 hora
 
-// Hash unilateral scrypt (sal + chave derivada) protegido contra engenharia reversa / remix
-const DEFAULT_GOLFO_CODE_HASH =
-  'e3d6ecedb35899324e739ae53a3a86b4:1a113268081a57cef4a746ab5dacd37ceccbcfc72cb6203a6ca1343b9e0fe5f523ea50103bc7dcb567f19805317c7e14421e6a9b8cc654ae80ff86fe41274e73';
-
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const;
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const NETWORK_ID_DOMAIN = 'mods-golfo-network-id-v1';
@@ -80,6 +76,37 @@ const accessBansByKey = new Map<string, AccessBanRecord>();
 let banStoreFilePath: string | null = process.env.NODE_TEST_CONTEXT
   ? null
   : path.resolve(process.cwd(), '.golfo-bans.json');
+
+let golfoConfigFilePath: string | null = process.env.NODE_TEST_CONTEXT
+  ? null
+  : path.resolve(process.cwd(), '.golfo-config.json');
+
+let inMemoryClaimedCodeHash: string | null = null;
+
+function loadClaimedCodeHashFromDisk(): string | null {
+  if (!golfoConfigFilePath) return inMemoryClaimedCodeHash;
+  try {
+    if (!fs.existsSync(golfoConfigFilePath)) return inMemoryClaimedCodeHash;
+    const raw = fs.readFileSync(golfoConfigFilePath, 'utf8');
+    if (!raw.trim()) return inMemoryClaimedCodeHash;
+    const parsed = JSON.parse(raw) as { codeHash?: unknown };
+    if (typeof parsed?.codeHash === 'string' && isValidScryptHashFormat(parsed.codeHash)) {
+      inMemoryClaimedCodeHash = parsed.codeHash.trim();
+      return inMemoryClaimedCodeHash;
+    }
+  } catch {
+    // ignore corrupt/unreadable config file
+  }
+  return inMemoryClaimedCodeHash;
+}
+
+function getClaimedCodeHash(): string | null {
+  return inMemoryClaimedCodeHash || loadClaimedCodeHashFromDisk();
+}
+
+export function resetGolfoConfigForTesting(): void {
+  inMemoryClaimedCodeHash = null;
+}
 
 function loadPersistedBans(): void {
   if (!banStoreFilePath) return;
@@ -166,6 +193,46 @@ export function verifyScryptHash(candidate: string, storedHash: string): boolean
   }
 }
 
+export function isGolfoCodeConfigured(): boolean {
+  const envPlain = process.env.GOLFO_AREA_CODE?.trim();
+  if (envPlain && envPlain !== 'MY_GOLFO_AREA_CODE') {
+    return true;
+  }
+  const envHash = process.env.GOLFO_AREA_CODE_HASH?.trim() || '';
+  if (isValidScryptHashFormat(envHash)) {
+    return true;
+  }
+  return Boolean(getClaimedCodeHash());
+}
+
+export function claimInitialGolfoCode(newCode: string): { ok: true } | { ok: false; error: string } {
+  if (typeof newCode !== 'string') {
+    return { ok: false, error: 'Código inválido.' };
+  }
+  const trimmed = newCode.trim();
+  if (trimmed.length < 8 || trimmed.length > 128) {
+    return { ok: false, error: 'O código inicial deve ter entre 8 e 128 caracteres.' };
+  }
+  if (isGolfoCodeConfigured()) {
+    return { ok: false, error: 'O código da Área Golfo já foi configurado no servidor.' };
+  }
+  const codeHash = createScryptHash(trimmed);
+  inMemoryClaimedCodeHash = codeHash;
+  if (golfoConfigFilePath) {
+    try {
+      fs.writeFileSync(
+        golfoConfigFilePath,
+        JSON.stringify({ codeHash, updatedAtMs: Date.now() }, null, 2),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      fs.chmodSync(golfoConfigFilePath, 0o600);
+    } catch {
+      // keep in memory if disk is read-only
+    }
+  }
+  return { ok: true };
+}
+
 export function verifyGolfoCode(candidate: string): boolean {
   if (typeof candidate !== 'string') return false;
   const trimmed = candidate.trim();
@@ -180,8 +247,16 @@ export function verifyGolfoCode(candidate: string): boolean {
   }
 
   const envHash = process.env.GOLFO_AREA_CODE_HASH?.trim() || '';
-  const configuredHash = isValidScryptHashFormat(envHash) ? envHash : DEFAULT_GOLFO_CODE_HASH;
-  return verifyScryptHash(trimmed, configuredHash);
+  if (isValidScryptHashFormat(envHash)) {
+    return verifyScryptHash(trimmed, envHash);
+  }
+
+  const claimedHash = getClaimedCodeHash();
+  if (claimedHash && isValidScryptHashFormat(claimedHash)) {
+    return verifyScryptHash(trimmed, claimedHash);
+  }
+
+  return false;
 }
 
 export function issueGolfoSessionToken(
@@ -274,6 +349,21 @@ export function normalizeClientIp(rawIp: string | undefined | null): string {
   return candidate.slice(0, 64) || '127.0.0.1';
 }
 
+export function isTrustedProxyIp(rawIp: string | undefined | null): boolean {
+  const ip = normalizeClientIp(rawIp).toLowerCase();
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip.startsWith('127.')) return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true;
+  if (ip.startsWith('172.')) {
+    const second = Number(ip.split('.')[1]);
+    if (Number.isFinite(second) && second >= 16 && second <= 31) return true;
+  }
+  if (ip === '::1' || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) {
+    return true;
+  }
+  return false;
+}
+
 export function maskIpForDisplay(ip: string): string {
   const clean = normalizeClientIp(ip);
   if (clean === '127.0.0.1') {
@@ -310,17 +400,36 @@ export function deriveNetworkIdentity(rawIp: string | undefined | null): {
   };
 }
 
+export function extractTrustedClientIpFromRequest(req: {
+  headers?: Record<string, unknown>;
+  ip?: string;
+  socket?: { remoteAddress?: string };
+}): string {
+  const socketRaw = (req.socket?.remoteAddress || req.ip || '').trim();
+  const canTrustProxyHeaders = !socketRaw || isTrustedProxyIp(socketRaw);
+
+  if (canTrustProxyHeaders) {
+    const cfIp = req.headers?.['cf-connecting-ip'];
+    const cfStr = Array.isArray(cfIp) ? cfIp[0] : typeof cfIp === 'string' ? cfIp : '';
+    const xff = req.headers?.['x-forwarded-for'];
+    const xffStr = Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff : '';
+    const xRealIp = req.headers?.['x-real-ip'];
+    const realIpStr = Array.isArray(xRealIp) ? xRealIp[0] : typeof xRealIp === 'string' ? xRealIp : '';
+    const forwardedCandidate = (cfStr || xffStr || realIpStr || '').trim();
+    if (forwardedCandidate) {
+      return normalizeClientIp(forwardedCandidate);
+    }
+  }
+
+  return normalizeClientIp(socketRaw || '127.0.0.1');
+}
+
 export function extractNetworkIdentityFromRequest(req: {
   headers?: Record<string, unknown>;
   ip?: string;
   socket?: { remoteAddress?: string };
 }): { networkId: string; networkLabel: string } {
-  const xff = req.headers?.['x-forwarded-for'];
-  const xffStr = Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff : '';
-  const xRealIp = req.headers?.['x-real-ip'];
-  const realIpStr = Array.isArray(xRealIp) ? xRealIp[0] : typeof xRealIp === 'string' ? xRealIp : '';
-  const raw = xffStr || realIpStr || req.ip || req.socket?.remoteAddress || '127.0.0.1';
-  return deriveNetworkIdentity(raw);
+  return deriveNetworkIdentity(extractTrustedClientIpFromRequest(req));
 }
 
 function cleanOptionalId(val: unknown, maxLen = 128): string | undefined {

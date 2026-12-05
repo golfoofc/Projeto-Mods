@@ -631,6 +631,63 @@
         }
       },
       "required": ["id", "scope", "permanent", "reason", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CommunityItem": {
+      "title": "Item da Galeria Comunitária Mods Golfo",
+      "description": "Add-on compartilhado publicamente na galeria da comunidade",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "enum": ["addon", "behavior", "resource", "texture", "map"],
+          "maxLength": 32
+        },
+        "authorUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "authorPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "likesCount": {
+          "type": "integer"
+        },
+        "downloadsCount": {
+          "type": "integer"
+        },
+        "projectData": {
+          "type": "object",
+          "description": "Dados compactos do projeto AddonProject serializado"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "description", "category", "authorUid", "authorName", "projectData", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -673,6 +730,10 @@
     "/access_bans/{banId}": {
       "schema": "AccessBan",
       "description": "Bloqueios por conta, ID de rede ou dispositivo indexados por hash SHA-256"
+    },
+    "/community_showcase/{itemId}": {
+      "schema": "CommunityItem",
+      "description": "Galeria pública de add-ons da comunidade Mods Golfo"
     }
   }
 }

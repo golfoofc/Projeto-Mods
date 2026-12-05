@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   activateServerReformaState,
+  claimInitialGolfoCode,
   clearServerSuspension,
   createScryptHash,
   deactivateServerReformaState,
@@ -13,11 +14,13 @@ import {
   getActiveServerSuspension,
   GOLFO_SESSION_TTL_MS,
   GOLFO_SUSPENSION_DURATION_MS,
+  isGolfoCodeConfigured,
   issueGolfoSessionToken,
   listActiveAccessBans,
   recordAccessBan,
   recordServerSuspension,
   removeAccessBan,
+  resetGolfoConfigForTesting,
   resetServerBansForTesting,
   verifyGolfoCode,
   verifyGolfoSessionToken,
@@ -34,10 +37,50 @@ test('scrypt hash creation and timing-safe verification work without storing pla
   assert.equal(verifyScryptHash('', hash), false);
 });
 
-test('production verifyGolfoCode rejects invalid or empty codes cleanly', () => {
-  assert.equal(verifyGolfoCode(''), false);
-  assert.equal(verifyGolfoCode('random-code-123'), false);
-  assert.equal(verifyGolfoCode('admin'), false);
+test('verifyGolfoCode rejects invalid, empty, or unconfigured codes cleanly', () => {
+  const prevHash = process.env.GOLFO_AREA_CODE_HASH;
+  const prevPlain = process.env.GOLFO_AREA_CODE;
+  try {
+    delete process.env.GOLFO_AREA_CODE;
+    delete process.env.GOLFO_AREA_CODE_HASH;
+    resetGolfoConfigForTesting();
+    assert.equal(isGolfoCodeConfigured(), false);
+    assert.equal(verifyGolfoCode(''), false);
+    assert.equal(verifyGolfoCode('random-code-123'), false);
+    assert.equal(verifyGolfoCode('admin'), false);
+  } finally {
+    resetGolfoConfigForTesting();
+    if (prevHash === undefined) delete process.env.GOLFO_AREA_CODE_HASH;
+    else process.env.GOLFO_AREA_CODE_HASH = prevHash;
+    if (prevPlain === undefined) delete process.env.GOLFO_AREA_CODE;
+    else process.env.GOLFO_AREA_CODE = prevPlain;
+  }
+});
+
+test('first-run Golfo code claim sets scrypt hash once and refuses overwrite', () => {
+  const prevHash = process.env.GOLFO_AREA_CODE_HASH;
+  const prevPlain = process.env.GOLFO_AREA_CODE;
+  try {
+    delete process.env.GOLFO_AREA_CODE;
+    delete process.env.GOLFO_AREA_CODE_HASH;
+    resetGolfoConfigForTesting();
+
+    assert.equal(claimInitialGolfoCode('short').ok, false);
+    const first = claimInitialGolfoCode('MyFirstAdminCode#2026');
+    assert.equal(first.ok, true);
+    assert.equal(isGolfoCodeConfigured(), true);
+    assert.equal(verifyGolfoCode('MyFirstAdminCode#2026'), true);
+    assert.equal(verifyGolfoCode('WrongCode'), false);
+
+    const second = claimInitialGolfoCode('AnotherCode#2026');
+    assert.equal(second.ok, false);
+  } finally {
+    resetGolfoConfigForTesting();
+    if (prevHash === undefined) delete process.env.GOLFO_AREA_CODE_HASH;
+    else process.env.GOLFO_AREA_CODE_HASH = prevHash;
+    if (prevPlain === undefined) delete process.env.GOLFO_AREA_CODE;
+    else process.env.GOLFO_AREA_CODE = prevPlain;
+  }
 });
 
 test('30-minute Golfo session tokens expire strictly after 30 minutes', () => {
@@ -88,7 +131,7 @@ test('server suspension lasts 1 hour and auto-expires afterwards', () => {
   clearServerSuspension({ uid: 'user-abc', email: 'user@example.com' });
 });
 
-test('network ID derivation normalizes proxy headers and masks IP safely', () => {
+test('network ID derivation trusts proxy headers only behind private/loopback proxy and ignores public socket spoofing', () => {
   const fromProxy = extractNetworkIdentityFromRequest({
     headers: { 'x-forwarded-for': '187.45.120.99, 10.0.0.1' },
     ip: '10.0.0.1',
@@ -97,6 +140,13 @@ test('network ID derivation normalizes proxy headers and masks IP safely', () =>
   assert.equal(fromProxy.networkId, direct.networkId);
   assert.ok(fromProxy.networkId.startsWith('net_'));
   assert.equal(fromProxy.networkLabel, '187.45.x.99');
+
+  const spoofedDirect = extractNetworkIdentityFromRequest({
+    headers: { 'x-forwarded-for': '8.8.8.8' },
+    socket: { remoteAddress: '200.120.44.18' },
+  });
+  const expectedSocket = deriveNetworkIdentity('200.120.44.18');
+  assert.equal(spoofedDirect.networkId, expectedSocket.networkId);
 });
 
 test('network ID ban blocks any account on that network until unbanned or expired', () => {
@@ -214,11 +264,25 @@ test('server reforma mirror transitions cleanly and increments revision on deact
   assert.ok(deactivated.revisionNumber >= 1);
 });
 
-test('stored Golfo code hash uses strict salted scrypt format with timingSafeEqual', () => {
+test('Golfo verification uses strict salted scrypt format without hardcoded passcode literal in source', () => {
   const serviceSource = fs.readFileSync(path.resolve('server/golfoService.ts'), 'utf8');
   assert.ok(serviceSource.includes('scryptSync'));
   assert.ok(serviceSource.includes('timingSafeEqual'));
-  assert.match(serviceSource, /'[0-9a-f]{32}:[0-9a-f]{128}'/);
+  assert.equal(/[0-9a-f]{32}:[0-9a-f]{128}/.test(serviceSource), false);
+
+  const prevHash = process.env.GOLFO_AREA_CODE_HASH;
+  const prevPlain = process.env.GOLFO_AREA_CODE;
+  try {
+    delete process.env.GOLFO_AREA_CODE;
+    process.env.GOLFO_AREA_CODE_HASH = createScryptHash('ValidEnvGolfoPass#2026');
+    assert.equal(verifyGolfoCode('ValidEnvGolfoPass#2026'), true);
+    assert.equal(verifyGolfoCode('WrongPass'), false);
+  } finally {
+    if (prevHash === undefined) delete process.env.GOLFO_AREA_CODE_HASH;
+    else process.env.GOLFO_AREA_CODE_HASH = prevHash;
+    if (prevPlain === undefined) delete process.env.GOLFO_AREA_CODE;
+    else process.env.GOLFO_AREA_CODE = prevPlain;
+  }
 });
 
 test('malformed GOLFO_AREA_CODE_HASH env value does not break scrypt verification', () => {

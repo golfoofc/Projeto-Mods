@@ -1,3 +1,5 @@
+import { getRegisteredFirebaseIdToken } from '../utils/apiClient.ts';
+
 export type BanScope = 'account' | 'network' | 'device';
 
 export interface GolfoVerifyCodeSuccess {
@@ -15,6 +17,7 @@ export interface GolfoVerifyCodeFailure {
   reason: string;
   serverNowMs: number;
   error: string;
+  code?: string;
 }
 
 export type GolfoVerifyCodeResult = GolfoVerifyCodeSuccess | GolfoVerifyCodeFailure;
@@ -76,6 +79,74 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+async function buildGolfoHeaders(golfoToken?: string, jsonBody = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (jsonBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const idToken = await getRegisteredFirebaseIdToken();
+  if (idToken) {
+    headers['Authorization'] = `Bearer ${idToken}`;
+  }
+  if (golfoToken) {
+    headers['X-Golfo-Session'] = golfoToken;
+  }
+  return headers;
+}
+
+export async function fetchGolfoStatus(): Promise<{
+  codeConfigured: boolean;
+  serverNowMs: number;
+}> {
+  try {
+    const res = await fetch('/api/golfo/status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { codeConfigured: true, serverNowMs: Date.now() };
+    }
+    const data = await parseJsonSafe(res);
+    return {
+      codeConfigured: typeof data.codeConfigured === 'boolean' ? data.codeConfigured : true,
+      serverNowMs: Number(data.serverNowMs) || Date.now(),
+    };
+  } catch {
+    return { codeConfigured: true, serverNowMs: Date.now() };
+  }
+}
+
+export async function setupInitialGolfoCode(
+  code: string,
+): Promise<{ success: boolean; configured?: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/golfo/setup-code', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: await buildGolfoHeaders(undefined, true),
+      body: JSON.stringify({ code }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) {
+      return {
+        success: false,
+        error:
+          typeof data.error === 'string' && data.error
+            ? data.error
+            : 'Falha ao configurar o código da Área Golfo.',
+      };
+    }
+    return { success: true, configured: Boolean(data.configured ?? true) };
+  } catch {
+    return { success: false, error: 'Erro de comunicação ao configurar código no servidor.' };
+  }
+}
+
 export async function fetchServerNetworkContext(): Promise<{
   networkId: string;
   networkLabel: string;
@@ -110,7 +181,7 @@ export async function verifyGolfoAccessCode(params: {
   const res = await fetch('/api/golfo/verify-code', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers: await buildGolfoHeaders(undefined, true),
     body: JSON.stringify({
       code: params.code,
       uid: params.uid,
@@ -143,6 +214,7 @@ export async function verifyGolfoAccessCode(params: {
       typeof data.error === 'string' && data.error
         ? data.error
         : 'Código incorreto. Acesso negado.',
+    code: typeof data.code === 'string' ? data.code : undefined,
   };
 }
 
@@ -154,10 +226,7 @@ export async function checkGolfoSession(
     const res = await fetch('/api/golfo/session', {
       method: 'GET',
       credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: await buildGolfoHeaders(token, false),
     });
     const data = await parseJsonSafe(res);
     if (!res.ok || !data.valid) return { valid: false };
@@ -228,10 +297,7 @@ export async function fetchServerAccessBans(token: string): Promise<ServerAccess
     const res = await fetch('/api/golfo/bans', {
       method: 'GET',
       credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: await buildGolfoHeaders(token, false),
     });
     if (!res.ok) return [];
     const data = await parseJsonSafe(res);
@@ -263,11 +329,7 @@ export async function applyServerAccessBan(
     const res = await fetch('/api/golfo/ban', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: await buildGolfoHeaders(token, true),
       body: JSON.stringify(payload),
     });
     const data = await parseJsonSafe(res);
@@ -303,11 +365,7 @@ export async function removeServerAccessBan(
     const res = await fetch('/api/golfo/unban', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: await buildGolfoHeaders(token, true),
       body: JSON.stringify({
         ...payload,
         email: payload.email ?? undefined,
@@ -344,11 +402,7 @@ export async function clearServerSuspensionRemote(
   await fetch('/api/golfo/suspension-clear', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    headers: await buildGolfoHeaders(token, true),
     body: JSON.stringify({
       uid: params.uid,
       email: params.email ?? undefined,
@@ -387,11 +441,7 @@ export async function activateServerReforma(
   const res = await fetch('/api/golfo/reforma/activate', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    headers: await buildGolfoHeaders(token, true),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);
@@ -411,11 +461,7 @@ export async function verifyAndDeactivateServerReforma(
   const res = await fetch('/api/golfo/reforma/verify-off', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    headers: await buildGolfoHeaders(token, true),
     body: JSON.stringify(payload),
   });
   const data = await parseJsonSafe(res);

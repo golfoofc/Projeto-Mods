@@ -852,17 +852,41 @@ export function computeCubeBoxUvRects(
   cubeIndex: number,
   cube: BedrockCube,
 ): ComputedUvRect[] {
-  if (!Array.isArray(cube.uv)) return [];
-  const [u, v] = cube.uv;
   const [w, h, d] = cube.size;
-  return [
-    { boneName, cubeIndex, face: 'U', x: u + d, y: v, w, h: d },
-    { boneName, cubeIndex, face: 'D', x: u + d + w, y: v, w, h: d },
-    { boneName, cubeIndex, face: 'W', x: u, y: v + d, w: d, h },
-    { boneName, cubeIndex, face: 'N', x: u + d, y: v + d, w, h },
-    { boneName, cubeIndex, face: 'E', x: u + d + w, y: v + d, w: d, h },
-    { boneName, cubeIndex, face: 'S', x: u + d + w + d, y: v + d, w, h },
-  ];
+  if (Array.isArray(cube.uv)) {
+    const [u, v] = cube.uv;
+    return [
+      { boneName, cubeIndex, face: 'U', x: u + d, y: v, w, h: d },
+      { boneName, cubeIndex, face: 'D', x: u + d + w, y: v, w, h: d },
+      { boneName, cubeIndex, face: 'W', x: u, y: v + d, w: d, h },
+      { boneName, cubeIndex, face: 'N', x: u + d, y: v + d, w, h },
+      { boneName, cubeIndex, face: 'E', x: u + d + w, y: v + d, w: d, h },
+      { boneName, cubeIndex, face: 'S', x: u + d + w + d, y: v + d, w, h },
+    ];
+  }
+  if (cube.uv && typeof cube.uv === 'object') {
+    const uvObj = cube.uv as Record<string, { uv?: number[]; uv_size?: number[] }>;
+    const faceMap: Array<[string, ComputedUvRect['face'], number, number]> = [
+      ['up', 'U', w, d],
+      ['down', 'D', w, d],
+      ['west', 'W', d, h],
+      ['north', 'N', w, h],
+      ['east', 'E', d, h],
+      ['south', 'S', w, h],
+    ];
+    const rects: ComputedUvRect[] = [];
+    for (const [key, face, defW, defH] of faceMap) {
+      const f = uvObj[key];
+      if (!f || !Array.isArray(f.uv)) continue;
+      const fx = Number(f.uv[0]) || 0;
+      const fy = Number(f.uv[1]) || 0;
+      const fw = Math.abs(Number(f.uv_size?.[0]) || defW);
+      const fh = Math.abs(Number(f.uv_size?.[1]) || defH);
+      rects.push({ boneName, cubeIndex, face, x: fx, y: fy, w: fw, h: fh });
+    }
+    return rects;
+  }
+  return [];
 }
 
 export function collectAllUvRects(bones: BedrockBone[]): ComputedUvRect[] {
@@ -874,3 +898,16 @@ export function collectAllUvRects(bones: BedrockBone[]): ComputedUvRect[] {
   }
   return rects;
 }
+
+export type TextureCategory = 'spawn_egg' | 'block' | 'item' | 'entity' | 'pack_icon' | 'unknown';
+
+export function detectTextureCategory(path: string): TextureCategory {
+  const lower = path.toLowerCase();
+  if (/spawn_egg|spawn|ovo/.test(lower)) return 'spawn_egg';
+  if (/textures\/blocks\/|block|bloco|terreno|tijolo|brick/.test(lower)) return 'block';
+  if (/textures\/items\/|item|sword|espada|pickaxe|axe|machado|ferramenta|tool/.test(lower)) return 'item';
+  if (/textures\/entity\/|entity|entidade|golfinho|dolphin|mob|skin/.test(lower)) return 'entity';
+  if (/pack_icon/.test(lower)) return 'pack_icon';
+  return 'unknown';
+}
+

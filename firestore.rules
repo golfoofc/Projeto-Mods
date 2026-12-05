@@ -673,9 +673,77 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidBanDocId(banId);
     }
 
+    function isCounterIncrementedByOne(fieldName) {
+      return incoming()[fieldName] is int
+        && (
+          (fieldName in existing() && existing()[fieldName] is int && incoming()[fieldName] == existing()[fieldName] + 1)
+          || (!(fieldName in existing()) && incoming()[fieldName] == 1)
+        );
+    }
+
+    function isCounterUnchanged(fieldName) {
+      return (!(fieldName in existing()) && !(fieldName in incoming()))
+        || (fieldName in existing() && fieldName in incoming() && incoming()[fieldName] == existing()[fieldName]);
+    }
+
+    function isValidCommunityItem(data, itemId) {
+      return data.keys().hasAll(['id', 'title', 'description', 'category', 'authorUid', 'authorName', 'projectData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'description', 'category', 'authorUid', 'authorName', 'authorPhotoURL', 'likesCount', 'downloadsCount', 'projectData', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && isValidId(itemId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 500
+        && data.category is string && (data.category == 'addon' || data.category == 'behavior' || data.category == 'resource' || data.category == 'texture' || data.category == 'map')
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && (!('authorPhotoURL' in data) || (data.authorPhotoURL is string && data.authorPhotoURL.size() <= 500))
+        && (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0))
+        && (!('downloadsCount' in data) || (data.downloadsCount is int && data.downloadsCount >= 0))
+        && data.projectData is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /community_showcase/{itemId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidCommunityItem(incoming(), itemId)
+        && (!('likesCount' in incoming()) || incoming().likesCount == 0)
+        && (!('downloadsCount' in incoming()) || incoming().downloadsCount == 0)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(itemId)
+        && (
+          (
+            existing().authorUid == request.auth.uid
+            && isValidCommunityItem(incoming(), itemId)
+            && incoming().authorUid == existing().authorUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+          )
+          ||
+          (
+            incoming().id == existing().id
+            && incoming().authorUid == existing().authorUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'downloadsCount', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasAny(['likesCount', 'downloadsCount'])
+            && (
+              (isCounterIncrementedByOne('likesCount') && isCounterUnchanged('downloadsCount'))
+              || (isCounterIncrementedByOne('downloadsCount') && isCounterUnchanged('likesCount'))
+            )
+          )
+        );
+      allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
     // Documento de teste de conexão com o Firestore
     match /test/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow write: if false;
     }
   }

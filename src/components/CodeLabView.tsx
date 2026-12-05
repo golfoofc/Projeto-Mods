@@ -22,6 +22,7 @@ import { inferMimeType, isBinaryExtension, normalizeProjectPath } from '../utils
 import { postJson } from '../utils/apiClient';
 import { DiffPreviewModal } from './DiffPreviewModal';
 import { MonacoCodeEditor, type MonacoEditorHandle } from './MonacoCodeEditor';
+import { AiFileTipsCard } from './AiFileTipsCard';
 
 interface CodeLabViewProps {
   project: AddonProject | null;
@@ -577,6 +578,24 @@ export const CodeLabView: React.FC<CodeLabViewProps> = ({
 
           {activeFile ? (
             <>
+              {/* Contextual AI File Tips */}
+              <div className="p-3 pb-0">
+                <AiFileTipsCard
+                  activePath={activeFile.path}
+                  activeFile={activeFile}
+                  targetVersion={project.targetMinecraftVersion}
+                  onRunAiAction={async (action, customInstruction) => {
+                    if (customInstruction) {
+                      setAiInstruction(customInstruction);
+                    }
+                    await handleAiFileAction(action);
+                  }}
+                  onOpenTextureLab={onOpenTextureLab}
+                  onOpenModelStudio={onOpenModelStudio}
+                  busy={aiBusy}
+                />
+              </div>
+
               {/* Editor Action Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232B3B] bg-[#121722] px-3 py-2">
                 <span className="truncate font-mono text-xs text-slate-300">{activeFile.path}</span>

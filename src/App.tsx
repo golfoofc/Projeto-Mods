@@ -15,10 +15,16 @@ import type {
   VersionSnapshot,
 } from './types/addon';
 import { createProjectFromTemplate } from './utils/projectTemplates';
+import {
+  isPlaceholderProjectName,
+  mergeAddonProjectFiles,
+  syncProjectMetadataToFiles,
+} from './utils/bedrockAddonRepair';
 import { validateProject } from './utils/bedrockValidator';
 import { buildProjectFromMemoryHistoryEntry } from './utils/browserMemoryHistory';
+import { renderShowcasePackIcon } from './utils/packIconRenderer';
 import { getJson, postJson } from './utils/apiClient';
-import { inferMimeType } from './utils/pathUtils';
+import { inferMimeType, slugifyIdentifier } from './utils/pathUtils';
 import {
   clearStudioStorage,
   DEFAULT_SETTINGS,
@@ -45,6 +51,7 @@ import { useAuth } from './contexts/AuthContext.tsx';
 import { WelcomeLoginScreen } from './components/WelcomeLoginScreen.tsx';
 import { OnboardingModal } from './components/OnboardingModal.tsx';
 import { ProfileNotificationsView } from './components/ProfileNotificationsView.tsx';
+import { CommunityShowcaseView } from './components/CommunityShowcaseView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { GolfoAreaModal, type GolfoSession } from './components/GolfoAreaModal.tsx';
 import {
@@ -93,9 +100,58 @@ export default function App() {
     ReformaState | ServerReformaStatus | null
   >(null);
 
-  const [activeSection, setActiveSection] = useState<StudioSection>('dashboard');
+  const [activeSection, setActiveSection] = useState<StudioSection>(() => {
+    try {
+      const saved = window.localStorage.getItem('mods_golfo_active_section') as StudioSection | null;
+      const valid: StudioSection[] = [
+        'dashboard',
+        'ai-creator',
+        'model-studio',
+        'texture-lab',
+        'code-lab',
+        'validator',
+        'community',
+        'profile-duo',
+        'projects',
+        'export',
+        'docs',
+        'settings',
+      ];
+      if (saved && valid.includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'dashboard';
+  });
+
   const [projects, setProjects] = useState<AddonProject[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem('mods_golfo_active_project_id');
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('mods_golfo_active_section', activeSection);
+    } catch {
+      // ignore
+    }
+  }, [activeSection]);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    try {
+      window.localStorage.setItem('mods_golfo_active_project_id', activeProjectId);
+    } catch {
+      // ignore
+    }
+  }, [activeProjectId]);
+
   const [exportHistory, setExportHistory] = useState<ExportRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [hydrated, setHydrated] = useState(false);
@@ -327,11 +383,20 @@ export default function App() {
 
       if (loadedProjects.length > 0) {
         setProjects(loadedProjects);
-        setActiveProjectId(loadedProjects[0].id);
+        let preferredId = loadedProjects[0].id;
+        try {
+          const savedId = window.localStorage.getItem('mods_golfo_active_project_id');
+          if (savedId && loadedProjects.some((p) => p.id === savedId)) {
+            preferredId = savedId;
+          }
+        } catch {
+          // ignore
+        }
+        setActiveProjectId(preferredId);
       } else {
         const starter = createProjectFromTemplate({
-          name: 'Guardião Inicial',
-          namespace: 'guardiao_inicial',
+          name: 'Novo Add-on',
+          namespace: 'studio_addon',
           templateId: 'entity',
           targetMinecraftVersion: loadedSettings.targetMinecraftVersion,
         });
@@ -433,7 +498,12 @@ export default function App() {
       projectId: string,
       newFiles: Record<string, ProjectFile>,
       snapshotLabel: string,
-      addonMeta?: { name?: string; description?: string; namespace?: string },
+      addonMeta?: {
+        name?: string;
+        description?: string;
+        namespace?: string;
+        replaceExistingFiles?: boolean;
+      },
     ) => {
       setProjects((prev) =>
         prev.map((proj) => {
@@ -445,15 +515,45 @@ export default function App() {
             createdAt: Date.now(),
             files: structuredClone(proj.files),
           };
-          const mergedFiles = { ...proj.files, ...newFiles };
+          const isPlaceholder = isPlaceholderProjectName(proj.name);
+          const incomingName = addonMeta?.name?.trim();
           const shouldAdoptName =
-            Boolean(addonMeta?.name?.trim()) &&
-            (proj.name === 'Guardião Inicial' || proj.name === 'Projeto IA');
+            Boolean(incomingName) &&
+            !isPlaceholderProjectName(incomingName) &&
+            (isPlaceholder || Boolean(addonMeta?.replaceExistingFiles));
+          const nextName = shouldAdoptName ? incomingName! : proj.name;
+
+          const incomingNs = addonMeta?.namespace?.trim();
+          const shouldAdoptNs =
+            Boolean(incomingNs) &&
+            (isPlaceholder ||
+              proj.namespace === 'guardiao_inicial' ||
+              proj.namespace === 'studio_addon' ||
+              Boolean(addonMeta?.replaceExistingFiles));
+          const nextNs = shouldAdoptNs
+            ? slugifyIdentifier(incomingNs!, proj.namespace)
+            : proj.namespace;
+          const nextDesc = addonMeta?.description?.trim() || proj.description;
+
+          const baseFiles = addonMeta?.replaceExistingFiles ? {} : proj.files;
+          const mergedFiles = mergeAddonProjectFiles(baseFiles, newFiles);
+          const syncedFiles = syncProjectMetadataToFiles(
+            mergedFiles,
+            {
+              id: proj.id,
+              name: nextName,
+              description: nextDesc,
+              namespace: nextNs,
+              targetMinecraftVersion: proj.targetMinecraftVersion,
+            },
+            { forceHeaderName: shouldAdoptName },
+          );
           const updated: AddonProject = {
             ...proj,
-            name: shouldAdoptName ? addonMeta!.name!.trim() : proj.name,
-            description: addonMeta?.description?.trim() || proj.description,
-            files: mergedFiles,
+            name: nextName,
+            namespace: nextNs,
+            description: nextDesc,
+            files: syncedFiles,
             snapshots: [snapshot, ...proj.snapshots].slice(0, 20),
             updatedAt: Date.now(),
             dirty: false,
@@ -522,10 +622,30 @@ export default function App() {
 
   const handleRenameProject = useCallback(
     async (projectId: string, nextName: string) => {
+      const trimmed = nextName.trim();
+      if (!trimmed) return;
       setProjects((prev) =>
         prev.map((p) => {
           if (p.id !== projectId) return p;
-          const updated = { ...p, name: nextName, updatedAt: Date.now(), dirty: false };
+          const syncedFiles = syncProjectMetadataToFiles(
+            p.files,
+            {
+              id: p.id,
+              name: trimmed,
+              description: p.description,
+              namespace: p.namespace,
+              targetMinecraftVersion: p.targetMinecraftVersion,
+            },
+            { forceHeaderName: true },
+          );
+          const updated: AddonProject = {
+            ...p,
+            name: trimmed,
+            files: syncedFiles,
+            updatedAt: Date.now(),
+            dirty: false,
+          };
+          updated.validation = validateProject(updated);
           saveProject(updated).catch(() => {});
           return updated;
         }),
@@ -626,7 +746,7 @@ export default function App() {
           createdAt: Date.now(),
           files: structuredClone(proj.files),
         };
-        const mergedFiles = { ...proj.files, ...newFiles };
+        const mergedFiles = mergeAddonProjectFiles(proj.files, newFiles);
         const updated: AddonProject = {
           ...proj,
           files: mergedFiles,
@@ -688,14 +808,13 @@ export default function App() {
           createdAt: now,
           files: structuredClone(proj.files),
         };
-        const nextFiles = { ...proj.files };
+        const baseFiles = { ...proj.files };
         for (const delta of changes) {
           if (delta.action === 'delete') {
-            delete nextFiles[delta.path];
-          } else {
-            nextFiles[delta.path] = appliedFilesRecord[delta.path];
+            delete baseFiles[delta.path];
           }
         }
+        const nextFiles = mergeAddonProjectFiles(baseFiles, appliedFilesRecord);
         const updated: AddonProject = {
           ...proj,
           files: nextFiles,
@@ -720,6 +839,63 @@ export default function App() {
           filesChanged: appliedFilesRecord,
           applied: true,
         });
+
+        const hasVisualUpdate = changes.some(
+          (c) =>
+            c.action !== 'delete' &&
+            (c.path.endsWith('.geo.json') ||
+              (c.path.endsWith('.png') && !c.path.endsWith('pack_icon.png'))),
+        );
+        if (
+          hasVisualUpdate &&
+          !targetProj.files['resource_pack/pack_icon.png']?.userModified
+        ) {
+          const baseFiles = { ...targetProj.files };
+          for (const delta of changes) {
+            if (delta.action === 'delete') delete baseFiles[delta.path];
+          }
+          const nextSimFiles = mergeAddonProjectFiles(baseFiles, appliedFilesRecord);
+          void renderShowcasePackIcon({
+            filesMap: nextSimFiles,
+            addonName: targetProj.name,
+            prompt: lastUser?.content || targetProj.description,
+          }).then((iconBase64) => {
+            if (!iconBase64) return;
+            const nowIcon = Date.now();
+            setProjects((prev) =>
+              prev.map((p) => {
+                if (p.id !== targetProj.id) return p;
+                const nextFiles = { ...p.files };
+                const hasBp = Object.keys(nextFiles).some((k) => k.startsWith('behavior_pack/'));
+                const hasRp = Object.keys(nextFiles).some((k) => k.startsWith('resource_pack/'));
+                if (hasRp || !hasBp) {
+                  nextFiles['resource_pack/pack_icon.png'] = {
+                    path: 'resource_pack/pack_icon.png',
+                    kind: 'binary',
+                    binaryBase64: iconBase64,
+                    mimeType: 'image/png',
+                    updatedAt: nowIcon,
+                    userModified: false,
+                  };
+                }
+                if (hasBp) {
+                  nextFiles['behavior_pack/pack_icon.png'] = {
+                    path: 'behavior_pack/pack_icon.png',
+                    kind: 'binary',
+                    binaryBase64: iconBase64,
+                    mimeType: 'image/png',
+                    updatedAt: nowIcon,
+                    userModified: false,
+                  };
+                }
+                const updatedProj = { ...p, files: nextFiles, updatedAt: nowIcon };
+                updatedProj.validation = validateProject(updatedProj);
+                saveProject(updatedProj).catch(() => {});
+                return updatedProj;
+              }),
+            );
+          });
+        }
       }
     },
     [activeModel, activeProject, activeProjectId, mutateActiveProject, recordProgressionHistory],
@@ -1051,9 +1227,7 @@ export default function App() {
     );
   }
 
-  if (needsOnboarding) {
-    return <OnboardingModal />;
-  }
+
 
   return (
     <>
@@ -1117,6 +1291,14 @@ export default function App() {
           onAttachFilesToProject={(files, label) =>
             handleApplyBulkFilesWithSnapshot(files, label, 'manual')
           }
+        />
+      )}
+
+      {activeSection === 'community' && (
+        <CommunityShowcaseView
+          activeProject={activeProject}
+          onImportProject={handleImportProject}
+          onNavigate={(sec) => handleNavigate(sec)}
         />
       )}
 
@@ -1254,6 +1436,9 @@ export default function App() {
           onUpdateValidation={(status) =>
             mutateActiveProject((p) => ({ ...p, validation: status }))
           }
+          onSaveIconFiles={(files, label) =>
+            handleApplyBulkFilesWithSnapshot(files, label, 'manual')
+          }
           onGoToValidator={() => setActiveSection('validator')}
         />
       )}
@@ -1319,6 +1504,8 @@ export default function App() {
         serverReformaState={serverReformaState}
         onServerReformaUpdated={setServerReformaState}
       />
+
+      {needsOnboarding && <OnboardingModal />}
     </>
   );
 }
